@@ -65,11 +65,31 @@ public:
     int Count() const { return int(near.has_value()) + int(far.has_value()); }
   };
 
+  // Independent gate results for one head on one unpainted exposure
+  struct RidgeCheck
+  {
+    int sampled{}, peaks{}, inliers{},
+        minimum{}; // Projectable, bright, retained and required sites
+    double span{}, requiredSpan{}; // Measured and required horizontal separation in px
+    const char* reason{"no_projection"}; // First failed gate, or supported
+  };
+  struct Inspection
+  {
+    RidgeCheck near, far; // Before the joint separation and endpoint checks
+  };
+
   // Measure before painting. Recheck prior lines only for the same projection.
   Lines StationLines(const cv::Mat& bgr,
                      const cv::Affine3d& fromT0,
                      const Lens& lens,
                      const Lines& previous) const;
+  // Same solver and gates with individual reasons for offline investigation
+  Lines InspectStationLines(const cv::Mat& bgr,
+                            const cv::Affine3d& fromT0,
+                            const Lens& lens,
+                            const Lines& previous,
+                            Inspection& diagnostics) const;
+
 
   // Registered depth and optional visible girder depth are in optical mm
   void Draw(cv::Mat& image,

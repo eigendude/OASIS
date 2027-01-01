@@ -74,7 +74,8 @@ struct Rail
   }
 
   // Demand distributed support within half a shoulder of one line
-  std::optional<Rails::Line> Support(double slope, double offset, double span, int minimum) const
+  std::optional<Rails::Line> Support(
+      double slope, double offset, double span, int minimum, Rails::RidgeCheck& trace) const
   {
     const Ridge *lo = nullptr, *hi = nullptr;
     int count = 0;
@@ -88,6 +89,9 @@ struct Rail
           hi = &p;
         ++count;
       }
+    trace.inliers = count;
+    trace.span = lo && hi ? hi->x - lo->x : 0;
+    trace.reason = count < minimum ? "inliers" : trace.span < span ? "span" : "supported";
     if (count < minimum || !lo || !hi || hi->x - lo->x < span)
       return {};
     auto centre = [&](const Ridge& p) { return p.pixel + cv::Point2d(0, offset + slope * p.x); };
@@ -97,14 +101,16 @@ struct Rail
   std::optional<Rails::Line> Fit(double width,
                                  double cx,
                                  bool near,
-                                 const std::optional<Rails::Line>& prior) const
+                                 const std::optional<Rails::Line>& prior,
+                                 Rails::RidgeCheck& trace) const
   {
     // The car often covers most of the far rail. Require at least
     // one inlier per 10 px and distributed support on either head.
     const double span = width / (near ? 2 : 4);
     const int minimum = near ? std::max(32, visible / 2 + 1) : std::max(16, visible / 4);
+    trace = {visible, int(peaks.size()), 0, minimum, 0, span, "baseline"};
     if (prior)
-      if (auto held = Support(prior->slope, prior->offset, span, minimum))
+      if (auto held = Support(prior->slope, prior->offset, span, minimum, trace))
         return held;
     // A quarter-frame baseline limits row quantization error.
     std::vector<double> slopes;
@@ -112,6 +118,7 @@ struct Rail
       for (const auto& b : peaks)
         if (b.x - a.x >= width / 4)
           slopes.push_back((b.dy - a.dy) / (b.x - a.x));
+    trace.reason = visible == 0 ? "no_projection" : peaks.empty() ? "contrast" : "baseline";
     if (slopes.empty())
       return {};
     const double slope = Median(slopes);
@@ -122,9 +129,10 @@ struct Rail
     // Limit roll to the range measurable over a full frame, but
     // constrain only the observed span. A far head visible on the
     // right need not extrapolate into the search on the left.
+    trace.reason = std::abs(offset) > search ? "offset" : "roll";
     if (std::abs(offset) > search || std::abs(slope) * std::max(cx, width - cx) > search)
       return {};
-    return Support(slope, offset, span, minimum);
+    return Support(slope, offset, span, minimum, trace);
   }
 };
 } // namespace
@@ -134,6 +142,17 @@ Rails::Lines Rails::StationLines(const cv::Mat& bgr,
                                  const Lens& lens,
                                  const Lines& previous) const
 {
+  Inspection report;
+  return InspectStationLines(bgr, fromT0, lens, previous, report);
+}
+
+Rails::Lines Rails::InspectStationLines(const cv::Mat& bgr,
+                                        const cv::Affine3d& fromT0,
+                                        const Lens& lens,
+                                        const Lines& previous,
+                                        Inspection& report) const
+{
+  report = {};
   if (bgr.size() != cv::Size(640, 480) || bgr.type() != CV_8UC3 ||
       !(lens.k(0, 0) > 0 && lens.k(1, 1) > 0))
     return {};
@@ -169,8 +188,8 @@ Rails::Lines Rails::StationLines(const cv::Mat& bgr,
       far.Sample(gray, lens.Project(back), cx, center - side);
     }
   }
-  Lines out{near.Fit(bgr.cols, cx, true, previous.near),
-            far.Fit(bgr.cols, cx, false, previous.far)};
+  Lines out{near.Fit(bgr.cols, cx, true, previous.near, report.near),
+            far.Fit(bgr.cols, cx, false, previous.far, report.far)};
   // Do not promote one side of a conflicting pair as a lone rail.
   if (out.near && out.far &&
       (std::abs(out.near->slope - out.far->slope) * bgr.cols / 2 > shoulder ||

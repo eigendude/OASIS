@@ -20,10 +20,6 @@ namespace OASIS::TRAIN
 {
 namespace
 {
-// Three seconds covers a 1.545 s host stall plus delayed tag registration.
-// 474 entries allow five 30 Hz streams and 24 simultaneous arrivals.
-constexpr int64_t LAG = 3000000000LL;
-constexpr size_t CAP = 474;
 // Same 100 ms evidence window as the optical status and view mask
 constexpr int64_t RECENT = 100000000;
 double Square(double x)
@@ -465,10 +461,14 @@ OpticalHistory::Result OpticalHistory::Step(Result r, const OpticalEvent& e) con
 
 bool OpticalHistory::Insert(const OpticalEvent& e)
 {
+  return (!e.provisional || e.source == 4 || e.source == 16) && Store(e);
+}
+
+bool OpticalHistory::Store(const OpticalEvent& e)
+{
   const Key key{e.ns, e.source};
-  if ((e.provisional && e.source != 4 && e.source != 16) || e.ns <= 0 || key <= m_cut ||
-      e.count < 0 || e.count > 2 || !std::has_single_bit(e.source) || e.source > 16 ||
-      (!m_log.empty() && m_log.rbegin()->first.first - e.ns > LAG))
+  if (e.ns <= 0 || key <= m_cut || e.count < 0 || e.count > 2 || !std::has_single_bit(e.source) ||
+      e.source > 16 || (!m_log.empty() && m_log.rbegin()->first.first - e.ns > LAG))
     return false;
   for (int i = 0; i < e.count; i++)
   {

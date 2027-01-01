@@ -119,6 +119,14 @@ public:
 private:
   friend class OpticalSmoother;
   friend class NativeHistory;
+  friend class StationShadow;
+  // Three seconds covers a 1.545 s host stall plus delayed tag registration.
+  // 474 entries allow five 30 Hz streams and 24 simultaneous arrivals.
+  static constexpr int64_t LAG = 3000000000LL;
+  static constexpr size_t CAP = 474;
+
+  // Only the isolated owner can request a reversible Station contribution
+  bool Store(const OpticalEvent& event);
   struct Entry
   {
     OpticalEvent event;

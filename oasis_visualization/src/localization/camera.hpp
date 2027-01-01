@@ -112,6 +112,24 @@ std::optional<StationFit> Station(const cv::Mat& gray,
                                   const cv::Affine3d& opticalFromBoard,
                                   bool boardConsensus = false);
 
+// Optional compact evidence from the existing 24 native refinements.
+// Slots are canonical row-major IDs 0..23 of the 8 by 6 print.
+struct StationCorner
+{
+  cv::Point2f pixel; // Distorted pixel centre, full native frame
+  int16_t contrast{}; // Signed diagonal difference in 8-bit levels
+  bool visible{}; // Actual refinement available on this exposure
+};
+
+// Independent, still-applicable identified print required. This cannot
+// bootstrap a new mount or establish that the rail did not move.
+std::optional<StationFit> StationFeatures(std::span<const StationCorner> corners,
+                                          const cv::Matx33d& k,
+                                          const cv::Mat& distortion,
+                                          const Estimate& board,
+                                          const cv::Affine3d& opticalFromBoard,
+                                          std::span<const double> reliefM = {});
+
 // Initialize from the inner lattice when an outer square is hidden.
 // Only independently refined and phase-checked pixels support this fit.
 // It is always partial, even if the seed has all 48 intersections.

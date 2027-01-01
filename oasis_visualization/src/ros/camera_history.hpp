@@ -10,6 +10,7 @@
 
 #include "landmarks.hpp"
 #include "localization/exposure.hpp"
+#include "localization/station_policy.hpp"
 #include "train/registration.hpp"
 
 #include <deque>
@@ -128,14 +129,23 @@ public:
     if (barrier != m_denied.end() && ns >= barrier->second &&
         Ns(row.header.stamp) <= barrier->second)
       return missing;
-    if (row.status == State::UNAVAILABLE || ns > Ns(row.valid_until) ||
-        (name == "station" && row.status == State::PREDICTED &&
-         row.station_grid != State::GRID_ALIGNED))
+    const auto t = Ns(row.header.stamp);
+    bool available = row.status != State::UNAVAILABLE && ns <= Ns(row.valid_until);
+    if (name == "station")
+    {
+      using namespace LOCALIZATION;
+      const auto origin = row.status == State::MOUNT ? StationPose::Measured : StationPose::Rail;
+      const auto grid = row.station_grid == State::GRID_ALIGNED    ? Grid::Aligned
+                        : row.station_grid == State::GRID_CONFLICT ? Grid::Conflict
+                                                                   : Grid::Unknown;
+      available = StationAt({origin, grid, t, Ns(row.observation), Ns(row.valid_until), !available},
+                            ns) != StationPose::Absent;
+    }
+    if (!available)
     {
       Withdraw(row);
       return row;
     }
-    const auto t = Ns(row.header.stamp);
     if (ns > t)
     {
       // Add only the incremental squared displacement since the packet.

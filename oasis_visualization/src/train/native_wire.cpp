@@ -8,6 +8,8 @@
 
 #include "native_wire.hpp"
 
+#include "station_shadow.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -114,11 +116,16 @@ Json Parse(std::string_view bytes)
                        return true;
                      });
 }
-} // namespace
-
-StationGridCheck ReadStationGrid(std::string_view bytes, int64_t receipt)
+bool Projection(const Json& j)
 {
-  const auto j = Parse(bytes);
+  const auto median = Number(j.at("grid_median_px")), worst = Number(j.at("grid_max_px"));
+  const auto contrast = Number(j.at("grid_contrast"));
+  Require(median >= 0 && worst >= median);
+  // Station native panel.cpp limits in pixels and 8-bit intensity
+  return median <= .8 && worst <= 2 && contrast >= 20;
+}
+StationGridCheck CheckGrid(const Json& j, int64_t receipt)
+{
   Require(j.at("schema") == "oasis.station.optical/1" && j.at("camera") == "station" &&
           j.at("source") == "native" && Integer(j.at("revision")) == 1 && j.at("parent").is_null());
   Digest(j.at("calibration"));
@@ -128,13 +135,111 @@ StationGridCheck ReadStationGrid(std::string_view bytes, int64_t receipt)
   Integer(j.at("sequence"));
   const auto t = Time(j.at("exposure_ns")), done = Time(j.at("done_ns"));
   Require(t <= done && done <= receipt && receipt - t <= 3'000'000'000LL);
-  const auto median = Number(j.at("grid_median_px")), worst = Number(j.at("grid_max_px"));
-  const auto contrast = Number(j.at("grid_contrast"));
-  Require(median >= 0 && worst >= median);
-  // Station native panel.cpp limits in pixels and 8-bit intensity
-  const bool aligned = median <= .8 && worst <= 2 && contrast >= 20;
+  const bool aligned = Projection(j);
   Require((Id(j.at("status")) == "grid") != aligned);
   return {t, aligned};
+}
+
+NativeContact Contact(const Json& j,
+                      std::string_view bytes,
+                      uint8_t mask,
+                      const std::string& writer,
+                      int64_t receipt,
+                      bool diagnostic = false);
+} // namespace
+
+StationGridCheck ReadStationGrid(std::string_view bytes, int64_t receipt)
+{
+  return CheckGrid(Parse(bytes), receipt);
+}
+
+StationRecord ReadStationRecord(std::string_view bytes,
+                                const std::string& writer,
+                                int64_t receiptUnix,
+                                const StationBinding& binding)
+{
+  const auto j = Parse(bytes);
+  StationRecord out;
+  out.session = binding.session;
+  auto& u = out.row;
+  const auto status = Id(j.at("status"));
+  auto contact = Contact(j, bytes, 1, writer, receiptUnix, true);
+  Require(contact.clocksOrdered);
+  u = std::move(contact.update);
+  out.raw = bytes;
+  out.detector = Id(j.at("detector"));
+  out.reason = status;
+  if (j.contains("candidates"))
+    out.candidates = Integer(j.at("candidates"));
+  if (j.contains("stripes"))
+    out.stripes = Integer(j.at("stripes"));
+  if (status == "format" || u.withdrawn)
+    return out;
+  Require(j.contains("candidates") && j.contains("stripes") && out.stripes <= out.candidates);
+  if (u.revision == 1)
+    out.grid = CheckGrid(j, receiptUnix).aligned ? LOCALIZATION::Grid::Aligned
+                                                 : LOCALIZATION::Grid::Conflict;
+  else
+    out.grid = Projection(j) ? LOCALIZATION::Grid::Aligned : LOCALIZATION::Grid::Conflict;
+  if (status != "observed" || !j.at("support").get<bool>() || out.stripes != 1 || !out.candidates ||
+      out.grid != LOCALIZATION::Grid::Aligned)
+  {
+    if (status == "observed")
+      out.reason = "support";
+    return out;
+  }
+
+  // The production receiver never opts into replay evidence. A metric
+  // extension needs a separate, independently pinned origin and model.
+  out.reason = "missing-registration-reference-mode-variance-shared-timing";
+  const bool replay = j.contains("replay_contact");
+  if (replay && !binding.replay)
+  {
+    out.reason = "replay";
+    return out;
+  }
+  if (!replay && !j.contains("metric_contact"))
+    return out;
+  Require(!replay || !j.contains("metric_contact"));
+  const auto& c = j.at(replay ? "replay_contact" : "metric_contact");
+  if (!replay)
+  {
+    out.reason = "origin";
+    if (binding.origin.empty() || u.epoch != binding.camera || out.detector != binding.detector ||
+        Digest(c.at("origin")) != binding.origin || c.at("map") != binding.map ||
+        Integer(c.at("room")) != binding.room || Integer(c.at("mount")) != binding.mount ||
+        c.at("lens") != binding.lens || c.at("crop") != binding.crop ||
+        c.at("pixels") != binding.pixels || Time(c.at("support_ns")) != u.event.ns ||
+        !c.at("rail_valid").get<bool>() || !c.at("motion_qualified").get<bool>() ||
+        out.candidates != 1)
+      return out;
+  }
+  out.reason = "registration";
+  if (Digest(c.at("registration")) != binding.model ||
+      c.at("reference") != "rear-J0-positive-left-m" || c.at("clock") != binding.clock ||
+      c.at("stock") != binding.stock || c.at("survey") != binding.survey ||
+      !c.at("qualified").get<bool>() || !j.at("continuous").get<bool>())
+    return out;
+  const double x = Number(c.at("rear_m"));
+  const double variance = Number(j.at("variance_m2"));
+  const double shared = Number(j.at("shared_m"));
+  const double scale = Number(c.at("scale_m"));
+  const auto& factors = c.at("shared_factors_m");
+  Require(variance > 0 && shared >= 0 && scale > 0 && Number(j.at("timing_sd_ns")) >= 0 &&
+          Time(j.at("aperture_ns")) && factors.is_array() && factors.size() == out.factors.size());
+  double envelope{};
+  for (size_t i = 0; i < out.factors.size(); ++i)
+    envelope += std::abs(out.factors[i] = Number(factors.at(i)));
+  // Keep the signed components for paired comparisons. The existing filter
+  // carries a worst-aligned envelope, never diagonalized repeated samples.
+  u.event.peaks[0] = {x, std::max(scale, std::sqrt(variance)), Number(c.at("score")),
+                      std::max(shared, envelope), Number(c.at("fraction"))};
+  Require(u.event.peaks[0].support > 0 && u.event.peaks[0].support <= 1);
+  u.event.count = 1;
+  u.event.provisional = true;
+  u.withheld = false;
+  out.reason.clear();
+  return out;
 }
 
 NativeContact ReadContact(std::string_view bytes,
@@ -142,8 +247,19 @@ NativeContact ReadContact(std::string_view bytes,
                           const std::string& writer,
                           int64_t receipt)
 {
+  return Contact(Parse(bytes), bytes, mask, writer, receipt);
+}
+
+namespace
+{
+NativeContact Contact(const Json& j,
+                      std::string_view bytes,
+                      uint8_t mask,
+                      const std::string& writer,
+                      int64_t receipt,
+                      bool diagnostic)
+{
   Require(!writer.empty() && receipt > 0);
-  const auto j = Parse(bytes);
   const auto source = j.contains("source_id") ? Integer(j.at("source_id")) : 1;
   Require((source == 1 || source == 2 || source == 8 || source == 16) && (source & mask) &&
           (!j.contains("source_bit") || Integer(j.at("source_bit")) == source));
@@ -176,7 +292,8 @@ NativeContact ReadContact(std::string_view bytes,
   u.withdrawn = status == "retract" || status == "rejected" || status == "unsupported";
   const bool preview = status == "provisional";
   const bool missing = status == "missing" || status == "miss";
-  Require(u.withdrawn || preview || missing || status == "observed" || status == "ambiguous");
+  Require(u.withdrawn || preview || missing || status == "observed" || status == "ambiguous" ||
+          (diagnostic && source == 1 && (status == "grid" || status == "format")));
   if (source == 1)
   {
     // v1 Station reports a direct scalar but no conditional search
@@ -262,6 +379,8 @@ NativeContact ReadContact(std::string_view bytes,
   }
   return out;
 }
+
+} // namespace
 
 bool NativeLifetime::Admit(const NativeUpdate& row)
 {

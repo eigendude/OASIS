@@ -487,6 +487,75 @@ std::optional<StationFit> Station(const cv::Mat& gray,
   return StationFit{*result, std::move(good), false};
 }
 
+std::optional<StationFit> StationFeatures(std::span<const StationCorner> corners,
+                                          const cv::Matx33d& k,
+                                          const cv::Mat& distortion,
+                                          const Estimate& board,
+                                          const cv::Affine3d& opticalFromBoard,
+                                          std::span<const double> reliefM)
+{
+  if (corners.size() != 24 || !cv::checkRange(opticalFromBoard.matrix) ||
+      opticalFromBoard.translation()[2] <= 0)
+    return {};
+  auto xyz = StationCorners();
+  // Sealed signed normal displacements, one per canonical inner corner.
+  // An empty profile selects the original flat scene model.
+  if (!reliefM.empty())
+  {
+    if (reliefM.size() != xyz.size())
+      return {};
+    for (size_t i = 0; i < xyz.size(); ++i)
+    {
+      if (!std::isfinite(reliefM[i]))
+        return {};
+      xyz[i].z = reliefM[i];
+    }
+  }
+  std::vector<cv::Point2d> expected;
+  cv::projectPoints(xyz, opticalFromBoard.rvec(), opticalFromBoard.translation(), k, distortion,
+                    expected);
+
+  Print fit{board, {}, {}}, check{board, {}, {}};
+  // Use the entire top three rows. Reserve the second and penultimate
+  // columns on every row as independent checks against an index slip.
+  for (size_t i = 0; i < corners.size(); ++i)
+  {
+    const auto& c = corners[i];
+    const auto uv = cv::Point2d(c.pixel);
+    // Same 20-level phase threshold as the producer. Use the partial
+    // search's eight-pixel cap and also stay inside half a local cell.
+    const auto adjacent = i % 8 == 7 ? i - 1 : i + 1;
+    const double radius = std::min(8., .5 * cv::norm(expected[i] - expected[adjacent]));
+    if (!c.visible || c.contrast < 20 || c.contrast > 255 ||
+        !cv::Rect2d(0, 0, 640, 180).contains(uv) || !(cv::norm(uv - expected[i]) < radius) ||
+        (i % 8 && uv.x <= corners[i - 1].pixel.x) || (i >= 8 && uv.y <= corners[i - 8].pixel.y))
+      return {};
+    auto& target = i % 8 == 1 || i % 8 == 6 ? check : fit;
+    target.xyz.emplace_back(board.pose * cv::Vec3d(xyz[i]));
+    target.uv.push_back(uv);
+  }
+
+  // Same minimum minor-axis spread in pixels as the mount change test
+  const cv::Mat points = cv::Mat(fit.uv).reshape(1);
+  const cv::PCA axes(points, {}, cv::PCA::DATA_AS_ROW);
+  if (!(axes.eigenvalues.at<double>(1) >= 10. * 10.))
+    return {};
+  const auto seed = opticalFromBoard * board.pose.inv();
+  auto result = Fit({fit}, k, distortion, seed.rvec(), seed.translation(), STATION_LIMIT);
+  if (!result)
+    return {};
+  const auto optical = result->pose.inv();
+  const auto delta = optical * seed.inv();
+  // Same partial-view solution limits as Station, metres and radians
+  if (cv::norm(delta.translation()) > .05 || cv::norm(delta.rvec()) > .16)
+    return {};
+  cv::projectPoints(check.xyz, optical.rvec(), optical.translation(), k, distortion, expected);
+  for (size_t i = 0; i < expected.size(); ++i)
+    if (!(cv::norm(expected[i] - check.uv[i]) <= STATION_LIMIT))
+      return {};
+  return StationFit{*result, std::move(fit), false};
+}
+
 std::optional<StationFit> StationInnerGrid(const cv::Mat& gray,
                                            const cv::Matx33d& k,
                                            const cv::Mat& distortion,

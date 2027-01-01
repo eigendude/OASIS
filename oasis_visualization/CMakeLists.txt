@@ -98,8 +98,13 @@ target_link_libraries(metric_depth PUBLIC ZLIB::ZLIB PkgConfig::ZSTD)
 # The native Kinect workers can be loaded and withdrawn independently
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(nlohmann_json REQUIRED)
-target_sources(train_scene PRIVATE src/train/native_wire.cpp)
+target_sources(train_scene PRIVATE src/train/native_wire.cpp src/train/station_shadow.cpp
+  src/train/station_diagnosis.cpp src/train/station_search.cpp)
 target_link_libraries(train_scene PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto)
+add_executable(station_localization src/nodes/station_localization.cpp)
+target_link_libraries(station_localization PRIVATE train_scene nlohmann_json::nlohmann_json ${std_msgs_TARGETS})
+install(TARGETS station_localization DESTINATION lib/${PROJECT_NAME})
+
 add_library(hallway_measurement STATIC src/train/hallway_measurement.cpp src/train/hallway_wire.cpp)
 set_target_properties(hallway_measurement PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(hallway_measurement PUBLIC train_scene nlohmann_json::nlohmann_json OpenSSL::Crypto)
@@ -434,6 +439,9 @@ if(BUILD_TESTING)
     target_include_directories(test_falcon_asset PRIVATE src)
     target_link_libraries(test_falcon_asset assimp::assimp ${OpenCV_LIBRARIES})
   endif()
+
+  ament_add_gtest(test_station_shadow test/train/test_station_shadow.cpp)
+  target_link_libraries(test_station_shadow train_scene nlohmann_json::nlohmann_json)
 
   ament_add_gtest(test_world_camera test/localization/test_camera.cpp)
   target_link_libraries(test_world_camera train_scene)
