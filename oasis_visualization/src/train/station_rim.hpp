@@ -105,6 +105,8 @@ inline void PaintStationRim(cv::Mat& image, const cv::Mat& rim, Outline state, i
                 rim);
     return;
   }
+  // Dashed orange and a rounded age distinguish association from detection
+  const cv::Scalar orange(0, 145, 255);
   std::vector<std::vector<cv::Point>> contours;
   cv::findContours(rim, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_NONE);
   for (const auto& path : contours)
@@ -113,13 +115,13 @@ inline void PaintStationRim(cv::Mat& image, const cv::Mat& rim, Outline state, i
       continue;
     for (size_t i = 0; i < path.size(); i++)
       if (i % 19 < 11)
-        cv::circle(image, path[i], 2, yellow, cv::FILLED);
+        cv::circle(image, path[i], 2, orange, cv::FILLED);
   }
   const auto box = cv::boundingRect(rim);
   if (!box.empty())
     cv::putText(image, std::to_string((ageNs + 999999) / 1000000) + " ms",
                 {std::min(box.x, image.cols - 56), std::max(13, box.y - 5)},
-                cv::FONT_HERSHEY_SIMPLEX, .36, yellow, 1, cv::LINE_AA);
+                cv::FONT_HERSHEY_SIMPLEX, .36, orange, 1, cv::LINE_AA);
 }
 
 inline void PaintImageSight(cv::Mat& image,

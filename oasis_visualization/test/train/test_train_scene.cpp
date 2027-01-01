@@ -1677,6 +1677,17 @@ TEST(StationInset, StateRequiresCurrentImageAndIndependentPhysicalEvidence)
   EXPECT_EQ(Interpret(prediction, prediction.exposureNs, Localization::Measured),
             Outline::Prediction);
   EXPECT_EQ(Interpret(prediction, prediction.exposureNs, Localization::Conflict), Outline::None);
+  cv::Mat tracked = dim.clone(), orange, yellow;
+  DrawStationSight(tracked, prediction, prediction.exposureNs, Localization::Unavailable, {});
+  cv::inRange(tracked, cv::Scalar(0, 145, 255), cv::Scalar(0, 145, 255), orange);
+  cv::inRange(tracked, cv::Scalar(0, 214, 255), cv::Scalar(0, 214, 255), yellow);
+  EXPECT_GT(cv::countNonZero(orange), 0);
+  EXPECT_EQ(cv::countNonZero(yellow), 0);
+  prediction.exposureNs = ns + 135000000;
+  EXPECT_EQ(Interpret(prediction, prediction.exposureNs, Localization::Unavailable),
+            Outline::Prediction);
+  ++prediction.exposureNs;
+  EXPECT_EQ(Interpret(prediction, prediction.exposureNs, Localization::Unavailable), Outline::None);
   EXPECT_EQ(observer.Observe(dim, ns + 135000001).kind, Sight::Expired);
   EXPECT_EQ(observer.Observe(panel, ns + 160000000).kind, Sight::Direct);
   EXPECT_EQ(observer.Observe(blank, ns + 190000000).kind, Sight::Unknown);

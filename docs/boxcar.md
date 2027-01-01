@@ -630,8 +630,8 @@ Only the Station RGB view uses these outline states. Solid green
 mount and rail support, and a valid same-exposure Station observation in
 the scene. Solid yellow (`#FFD600`) marks an image sighting lacking a
 confirmed physical position. A current image match to a prior sighting
-can draw dashed yellow with age for at most 135 ms from the direct
-sighting. It cannot extend that deadline. Solid red (`#FF3B30`) marks a
+can draw dashed orange (`#FF9100`) with age for at most 135 ms from
+the direct sighting. It cannot extend that deadline. Solid red (`#FF3B30`) marks a
 direct sighting in conflict with the projection or registration. Explicit
 absence, expiration and insufficient image evidence draw nothing.
 
