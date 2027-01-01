@@ -1,0 +1,199 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Garrett Brown
+     This file is part of OASIS - https://github.com/eigendude/OASIS
+     SPDX-License-Identifier: Apache-2.0
+     See the file LICENSE.txt for more information. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mac sensor replay · OASIS</title>
+<style>
+:root{color-scheme:dark;--ink:#edf4ee;--muted:#a7b5bc;--edge:#334149;--lime:#adee8b}
+*{box-sizing:border-box} body{margin:0;background:#10171c;color:var(--ink);font:15px/1.55 system-ui,sans-serif}
+main{max-width:1160px;margin:auto;padding:42px 5vw}h1{font-size:clamp(28px,5vw,48px);letter-spacing:-.045em;margin:6px 0}
+h2{font-size:20px;font-weight:520;margin:0 0 12px}p{color:var(--muted);max-width:78ch}
+small{font:600 11px monospace;letter-spacing:.15em;color:var(--lime)}
+header,.row,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px}
+nav{justify-content:flex-start;padding:15px 0}section{border-top:1px solid var(--edge);padding:24px 0}
+button,select,.pick{font:inherit;color:inherit;border:1px solid #50606a;border-radius:7px;background:#1a252c;padding:8px 14px;cursor:pointer}
+.pick,button.active{background:var(--lime);color:#142114;border-color:transparent}
+input[type=file]{max-width:245px}input[type=range]{width:100%;accent-color:var(--lime)}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{padding:9px 15px 9px 0;text-align:right;border-bottom:1px solid #243039}
+th,output{color:var(--muted);font-weight:450}td:first-child,th:first-child{text-align:left}
+canvas{width:100%;height:312px;touch-action:none;cursor:crosshair;background:#121d24;border-radius:8px}
+pre,code{word-break:break-all;white-space:pre-wrap;color:#d6e2e3}#legend{display:flex;flex-wrap:wrap;gap:1em;margin:.7em 0}
+#legend span{font-variant-numeric:tabular-nums}#error{color:#ffb0a0}#hint{border-left:2px solid var(--lime);padding:0 1em}
+</style>
+<main>
+<header><div><small>OASIS &nbsp; / &nbsp; OFFLINE</small><h1>Mac sensor replay</h1></div>
+<label class="pick">Open CSV <input id="files" type="file" accept=".csv,text/csv" multiple></label></header>
+<p id="hint">Open a local <code>spu_record</code> capture or <code>laptop_replay</code> result. Files stay in this browser.
+Compare camera height against the independent exposure, then inspect the supporting angle, motion and stationary decisions.</p>
+<div id="error" role="alert"></div><nav id="tabs"></nav>
+<div id="content" hidden>
+<section><div class="row"><h2 id="title"></h2><output id="summary"></output></div>
+<div style="overflow:auto"><table id="inventory"></table></div></section>
+<section><div class="row"><select aria-label="Trace" id="channel"></select><output id="time"></output></div>
+<div id="legend"></div><canvas aria-label="Timeline" id="chart"></canvas>
+<input type="range" id="cursor" aria-label="Select time" min="0" max="10000" value="5000">
+<div class="row"><output id="left"></output><label>Zoom <select id="zoom"><option>1</option><option>2</option><option>5</option><option>10</option><option>50</option></select></label><output id="right"></output></div></section>
+<section><h2>Source record</h2><pre id="detail"></pre>
+<p id="note"></p></section></div>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const palette=["#adee8b","#ffb37e","#87c8ff","#ec95db"];
+let dataset,series=[],start=0,end=0;
+const fmt=x=>Number.isFinite(x)?Number(x.toPrecision(5)).toString():"—";
+const num=(r,key)=>r[key]?Number(r[key]):NaN;
+function table(rows){
+  $("inventory").replaceChildren(...rows.map((row,i)=>{
+    const tr=document.createElement("tr");
+    for(const value of row){const cell=document.createElement(i?"td":"th");cell.textContent=value;tr.append(cell)}
+    return tr;
+  }))
+}
+function parse(name,text){
+  const lines=text.trim().split(/\r?\n/),keys=lines.shift().split(",");
+  const raw=keys.includes("hex");
+  if(!keys.includes("stamp")||!keys.includes("event")||!(raw||keys.includes("camera_z_m")))
+    throw Error("Expected an OASIS sensor or localization CSV.");
+  const rows=lines.filter(Boolean).map(line=>{
+    const columns=line.split(","),r=Object.create(null);
+    keys.forEach((key,i)=>r[key]=columns[i]||"");
+    if(!/^\d+$/.test(r.stamp))throw Error("Missing nanosecond stamp");
+    r.ns=BigInt(r.stamp);
+    return r;
+  });
+  if(!rows.length)throw Error("This recording contains no events.");
+  rows.sort((a,b)=>a.ns<b.ns?-1:a.ns>b.ns?1:0);
+  for(const r of rows)r.t=Number(r.ns-rows[0].ns)/1e9;
+  return {name,rows,raw,keys};
+}
+function select(data,tab){
+  dataset=data;
+  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("active",b===tab));
+  $("content").hidden=false;
+  $("title").textContent=data.name;
+  const rows=data.rows,duration=rows.at(-1).t;
+  $("summary").textContent=rows.length.toLocaleString()+" records · "+duration.toFixed(3)+" s";
+  const options={};
+  if(data.raw){
+    const list=[["Interface","Inputs","Polls","Delivered Hz","Status","Bytes","FIFO loss*"]];
+    for(const product of new Set(rows.map(r=>r.product))){
+      const events=rows.filter(r=>r.product===product),last=events.at(-1);
+      const values=events.filter(r=>r.event==="input"),polls=events.filter(r=>r.event==="poll");
+      const sample=values.at(-1)||polls.at(-1);
+      const span=values.length>1?Number(BigInt(values.at(-1).wall)-BigInt(values[0].wall))/1e9:0;
+      list.push([product,values.length,polls.length,span>0?fmt((values.length-1)/span):"—",last.event+" / "+last.status,sample?sample.hex.length/2:"—",last.lost??"—"]);
+      if(values.length) options[product+" · callback delay (ms)"]=[["Delay",r=>r.product===product&&r.valid==="1"?Number(BigInt(r.wall)-r.ns)/1e6:NaN]];
+      if(product==="gyro"||product==="accel")options[product+" · signed words"]=[0,1,2].map(i=>["Word "+(i+1),r=>{
+        if(r.product!==product||r.event!=="input"||r.hex.length!==44)return NaN;
+        let n=0;for(let k=0;k<4;k++)n|=parseInt(r.hex.slice(12+8*i+k*2,14+8*i+k*2),16)<<(8*k);
+        return n;
+      }]);
+      if(product==="las")options["LAS · nominal opening (rad)"]=[["Angle",r=>{
+        if(r.product!=="las"||!["input","poll"].includes(r.event)||!/^01[0-9a-f]{4}$/.test(r.hex))return NaN;
+        const v=parseInt(r.hex.slice(2,4),16)+256*(parseInt(r.hex.slice(4),16)&1);return v<=180?v*Math.PI/180:NaN
+      }]];
+      if(product==="las"&&polls.some(r=>r.id==="7"))options["LAS · ID 7 raw code"]=[["LE32",r=>r.product==="las"&&r.id==="7"&&/^07[0-9a-f]{8}$/.test(r.hex)?parseInt(r.hex.slice(2).match(/../g).reverse().join(""),16):NaN]];
+      if(product==="cma")options["CMA · raw bytes"]=[0,2,4].map(i=>["Byte "+i,r=>r.product==="cma"&&r.event==="input"?parseInt(r.hex.slice(i*2,i*2+2),16):NaN]);
+      if(product.startsWith("battery_"))options[product+" · raw code"]=[["Code",r=>r.product===product&&r.hex.length===16?Number(BigInt.asIntN(64,BigInt("0x"+r.hex.match(/../g).reverse().join("")))):NaN]];
+      if(["external_power","clamshell","charging"].includes(product))options[product+" · bit"]=[["Bit",r=>r.product===product&&r.hex.length===2?parseInt(r.hex,16):NaN]];
+      if(product==="lmu")options["LMU · raw counts"]=[0,1].map(i=>["Word "+i,r=>r.product==="lmu"&&r.hex.length===32?Number(BigInt("0x"+r.hex.slice(i*16,i*16+16).match(/../g).reverse().join(""))):NaN]);
+      if(sample) options[product+" · payload size"]=[["Bytes",r=>r.product===product&&["input","poll"].includes(r.event)?r.hex.length/2:NaN]];
+    }
+    options["Clock bracket (ns)"]=[["Width",r=>num(r,"bracket")]];
+    table(list);
+    $("note").textContent="* Cumulative losses in the shared reader FIFO at the last event. Device and transport losses can be unknown. Signed words are candidate raw codes. Callback delay excludes physical sensing and filtering. Poll times are receipts.";
+  } else {
+    const list=[["Event","Records","Supported","Without estimate"]];
+    for(const name of ["visual","imu"]){
+      const set=rows.filter(r=>r.event===name),good=set.filter(r=>r.accepted==="1").length;
+      list.push([name,set.length,good,set.length-good]);
+    }
+    table(list);
+    const trace=(label,key)=>[label,r=>num(r,key)];
+    options["T0 height (m)"]=[trace("Visual","visual_z_m"),trace("Camera","camera_z_m"),trace("Hinge","base_z_m")];
+    options["Angle (rad)"]=[trace("Opening","opening_rad"),trace("Downward tilt","tilt_rad")];
+    options["Vertical velocity (m/s)"]=[trace("Base","velocity_z_mps")];
+    options["ZUPT"]=[trace("Stationary","stationary")];
+    options["Position covariance trace (m²)"]=[trace("Camera","pose_trace_m2")];
+    options["Specific force (m/s²)"]="xyz".split("").map(c=>trace(c,"force_"+c+"_mps2"));
+    options["Angular rate (rad/s)"]="xyz".split("").map(c=>trace(c,"omega_"+c+"_rads"));
+    $("note").textContent="Visual and predicted samples share input errors. The variance trace is conditional on the supplied scenario. Unresolved systematic errors remain. Unsupported IMU rows carry no stationary decision.";
+  }
+  $("channel").replaceChildren(...Object.keys(options).map(k=>new Option(k,k)));
+  if(options["LMU · raw counts"]) $("channel").value="LMU · raw counts";
+  if(options["LAS · nominal opening (rad)"]) $("channel").value="LAS · nominal opening (rad)";
+  if(options["LAS · ID 7 raw code"]) $("channel").value="LAS · ID 7 raw code";
+  $("channel").onchange=()=>{
+    series=options[$("channel").value].map(([label,get])=>[label,rows.map(r=>[r.t,get(r),r]).filter(p=>Number.isFinite(p[1]))]);
+    draw()
+  };
+  $("channel").onchange();
+}
+function draw(){
+  if(!dataset)return;
+  const rows=dataset.rows,span=rows.at(-1).t||1;
+  const t=Number($("cursor").value)/10000*span;
+  const width=span/Number($("zoom").value);
+  start=Math.max(0,Math.min(t-width/2,span-width));end=start+width;
+  const canvas=$("chart"),scale=devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;
+  canvas.width=w*scale;canvas.height=h*scale;
+  const ctx=canvas.getContext("2d");ctx.scale(scale,scale);
+  const x=v=>78+(w-94)*(v-start)/width;
+  let lo=Infinity,hi=-Infinity;
+  for(const [,points] of series)for(const [u,v] of points)if(u>=start&&u<=end){lo=Math.min(lo,v);hi=Math.max(hi,v)}
+  if(!Number.isFinite(lo)){lo=0;hi=1;ctx.fillStyle="#a7b5bc";ctx.fillText("No samples in this interval",90,32)}
+  if(lo===hi){lo-=.5;hi+=.5}
+  const y=v=>h-24-(h-48)*(v-lo)/(hi-lo);
+  ctx.font="12px monospace";
+  for(let i=0;i<=4;i++){
+    const v=lo+(hi-lo)*i/4;
+    ctx.fillStyle="#acbcc2";ctx.fillText(fmt(v),8,y(v)+4);
+    ctx.fillStyle="#334149";ctx.fillRect(78,y(v),w-94,1)
+  }
+  ctx.fillStyle="#b2c6ca";ctx.fillRect(x(t),8,1,h-16);
+  $("legend").replaceChildren();
+  let closest=null;
+  series.forEach(([label,points],i)=>{
+    ctx.fillStyle=palette[i];
+    let best=null;
+    for(const p of points){
+      if(p[0]<start||p[0]>end)continue;
+      ctx.fillRect(x(p[0])-1.5,y(p[1])-1.5,3,3);
+      if(!best||Math.abs(p[0]-t)<Math.abs(best[0]-t))best=p;
+    }
+    if(best){
+      ctx.beginPath();ctx.arc(x(best[0]),y(best[1]),4,0,Math.PI*2);ctx.fill();
+      if(!closest||Math.abs(best[0]-t)<Math.abs(closest.t-t))closest=best[2]
+    }
+    const tag=document.createElement("span");tag.style.color=palette[i];
+    tag.textContent=label+"  "+(best?fmt(best[1])+" @ "+best[0].toFixed(3)+" s":"—");
+    $("legend").append(tag)
+  });
+  $("detail").textContent=closest?dataset.keys.map(k=>k.padEnd(18)+closest[k]).join("\n"):"No source record";
+  for(const [id,value] of [["left",start],["time",t],["right",end]])$(id).textContent=value.toFixed(3)+" s";
+}
+function load(name,text){
+  const data=parse(name,text),b=document.createElement("button");b.textContent=name;
+  b.onclick=()=>select(data,b);$("tabs").append(b);b.click();
+}
+$("files").onchange=async e=>{
+  $("error").textContent="";
+  for(const f of e.target.files){
+    try{load(f.name,await f.text())}catch(err){$("error").textContent=err.message}
+  }
+};
+$("chart").onpointerdown=e=>{
+  if(!dataset)return;
+  const t=start+(end-start)*Math.max(0,Math.min(1,(e.offsetX-78)/(e.target.clientWidth-94)));
+  $("cursor").value=10000*t/(dataset.rows.at(-1).t||1);draw()
+};
+$("cursor").oninput=draw;$("zoom").onchange=draw;window.onresize=draw;
+// Optional offline recordings
+</script>
+</html>

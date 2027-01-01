@@ -1,5 +1,8 @@
 # MacBook camera
 
+See [Mac sensor acquisition and laptop pose](mac-sensors.md) for the optional
+Hallway comparison, host calibration and offline capture.
+
 See [native Desk optical measurements](desk-optical.md) for the MacBook
 pre-encode producer, registration and fallback contract. The Desk launch
 uses the installed train survey. Satellite supplies a delayed [visual boxcar input](camera-distribution.md#satellite-visual-input) on Precision.
