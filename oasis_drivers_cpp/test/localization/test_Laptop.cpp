@@ -8,6 +8,7 @@
 
 #include "imu/spu/Decode.hpp"
 #include "localization/Laptop.hpp"
+#include "localization/LaptopWindow.hpp"
 
 #include <numbers>
 
@@ -296,5 +297,208 @@ TEST(Laptop, FixedLidRotationWithOffsetSensor)
       EXPECT_FALSE(s->rest);
     }
   }
+}
+
+Observation Image(const Frame& f, const V& p = V::Zero(), double px = 0)
+{
+  Observation o;
+  o.camera = Camera(f, p);
+  o.available = f.time + 160000000;
+  o.epoch = 1;
+  for (int i = 0; i < 12; ++i)
+    o.pixels[i] = {px + i, 12};
+  o.shared.push_back(Eigen::Matrix<double, 6, 1>::Zero());
+  o.shared.front().x() = .02;
+  o.camera.cov(0, 0) += .0004;
+  return o;
+}
+
+Calibration QuietCalibration()
+{
+  auto c = Fixture();
+  c.angleError = .02;
+  c.restRate = c.restSpeed = .04;
+  return c;
+}
+
+TEST(LaptopWindow, SharedZeroAndIndependentAgeVeto)
+{
+  Tracker original(QuietCalibration());
+  Window candidate(QuietCalibration(), {.corrections = true});
+  for (int i = 0; i < 130; ++i)
+  {
+    // Keep visual delivery just within the previous lease for this test.
+    if (i >= 16 && i % 4 == 0)
+    {
+      const auto o = Image(At(i - 16));
+      ASSERT_TRUE(original.Observe(o.camera));
+      ASSERT_TRUE(candidate.Observe(o));
+    }
+    const auto f = At(i);
+    auto a = original.Update(f);
+    auto b = candidate.Update(f, f.time + 1000000);
+    if (i < 90)
+      continue;
+    ASSERT_TRUE(a && b);
+    EXPECT_TRUE(a->inertialQuiet);
+    EXPECT_FALSE(a->rest);
+    constexpr uint32_t veto =
+        PairTravel | PairTurn | HistoryTravel | HistoryTurn | OldExposure | NoWitness;
+    EXPECT_EQ(a->veto, veto);
+    EXPECT_TRUE(b->pose.rest);
+    EXPECT_EQ(b->pose.veto, 0u);
+    EXPECT_NEAR(b->pose.velocity.norm(), 0, 1e-9);
+    EXPECT_GE(b->pose.base.cov(0, 0), .0004 - 1e-12);
+    EXPECT_LT(b->relativeRate, .005);
+  }
+}
+
+TEST(LaptopWindow, SlowLiftAndAmbiguousEvidenceCannotTeachBias)
+{
+  for (int mode = 0; mode < 6; ++mode)
+  {
+    Window candidate(QuietCalibration(), {.corrections = true});
+    int seen = 0;
+    for (int i = 0; i < 130; ++i)
+    {
+      if (i >= 16 && (i - 16) % 5 == 0)
+      {
+        const double t = (i - 16) * .01;
+        auto o = Image(At(i - 16), V(0, 0, mode == 0 ? .03 * t : 0), mode <= 1 ? 16 * t : 0);
+        if (mode == 2)
+          o.shared.clear();
+        if (mode == 3)
+          o.pixels.erase(0);
+        if (mode == 4)
+          o.shared[0].x() += .03 * t;
+        if (mode == 5)
+          o = Image(At(i - 16, 1.8 + t * .15));
+        ASSERT_TRUE(candidate.Observe(o));
+      }
+      auto f = At(i, 1.8 + (mode == 5 ? .0015 * i : 0));
+      auto s = candidate.Update(f, f.time + 1000000);
+      if (i < 90 || !s)
+        continue;
+      ++seen;
+      EXPECT_TRUE(s->flags & QuietIMU);
+      EXPECT_FALSE(s->pose.rest);
+      EXPECT_TRUE(s->pose.ba.isZero() && s->pose.bg.isZero());
+      if (mode == 0)
+      {
+        EXPECT_TRUE(s->flags & ConstantSpeed);
+        EXPECT_TRUE(s->flags & Translating);
+        EXPECT_NEAR(s->pose.velocity.z(), .03, 1e-8);
+        EXPECT_NEAR(s->pose.base.p.z(), .0003 * i, 1e-8);
+      }
+      else if (mode == 5)
+      {
+        EXPECT_TRUE(s->flags & Articulating);
+        EXPECT_LT(s->pose.base.p.norm(), 1e-8);
+        EXPECT_LT((s->pose.optical.p - Camera(f).p).norm(), 1e-8);
+      }
+      else
+        EXPECT_TRUE(s->flags & Ambiguous);
+    }
+    EXPECT_GT(seen, 24);
+  }
+}
+
+TEST(LaptopWindow, ShockAndOutlierBreakRestBeforeExitDwell)
+{
+  Window candidate(QuietCalibration(), {.corrections = true});
+  for (int i = 0; i <= 105; ++i)
+  {
+    if (i >= 16 && (i - 16) % 5 == 0)
+      ASSERT_TRUE(candidate.Observe(Image(At(i - 16))));
+    auto f = At(i);
+    f.gyro.x() = .001;
+    f.force.y() += .005;
+    if (i == 102)
+      f.force.y() += .3;
+    if (i == 103)
+    {
+      auto bad = Image(At(i - 16), V(.4, 0, 0));
+      EXPECT_FALSE(candidate.Observe(bad));
+    }
+    auto s = candidate.Update(f, f.time);
+    if (i < 101)
+      continue;
+    ASSERT_TRUE(s);
+    if (i == 101)
+    {
+      EXPECT_TRUE(s->pose.rest);
+      EXPECT_GT(s->pose.bg.x(), 0);
+      EXPECT_GT(s->pose.ba.y(), 0);
+    }
+    else
+    {
+      EXPECT_FALSE(s->pose.rest);
+      EXPECT_LT(s->pose.base.p.norm(), .01);
+      if (i == 103)
+        EXPECT_TRUE(s->flags & Rejected);
+    }
+  }
+  auto f = At(120);
+  EXPECT_FALSE(candidate.Update(f, f.time));
+  EXPECT_FALSE(candidate.Observe(Image(At(105))));
+}
+
+TEST(LaptopWindow, BoundedReplayAndLeaseAtDelivery)
+{
+  Window w(Fixture());
+  for (int i = 0; i < 120; ++i)
+  {
+    auto f = At(i);
+    if (i == 116)
+      ASSERT_TRUE(w.Observe(Image(At(100))));
+    if (i > 100)
+      f.force.y() += 1.;
+    auto s = w.Update(f, f.time);
+    if (i < 116)
+      EXPECT_FALSE(s);
+    else
+    {
+      ASSERT_TRUE(s);
+      const double dt = (i - 100) * .01;
+      EXPECT_NEAR(s->pose.velocity.z(), dt, 1e-9);
+      EXPECT_NEAR(s->pose.base.p.z(), .5 * dt * dt, 1e-9);
+    }
+  }
+  EXPECT_FALSE(w.Update(At(120), At(120).time + 1));
+  EXPECT_TRUE(w.Flags() & Unsupported);
+  auto o = Image(At(105));
+  o.epoch = 2;
+  EXPECT_FALSE(w.Observe(o));
+  EXPECT_FALSE(w.Update(At(122), At(122).time));
+  EXPECT_FALSE(w.Observe(Image(At(102))));
+  EXPECT_FALSE(w.Update(At(123), At(128).time));
+  EXPECT_THROW(Window(Fixture(), {.encoderDelay = 201000000}), std::invalid_argument);
+}
+TEST(LaptopWindow, CorrectOnArrivalWithoutLearningTwice)
+{
+  Window w(QuietCalibration(), {.corrections = true});
+  EXPECT_FALSE(w.Corrected());
+  for (int i = 0; i <= 101; ++i)
+  {
+    if (i >= 16 && (i - 16) % 5 == 0)
+    {
+      auto o = Image(At(i - 16));
+      ASSERT_TRUE(w.Observe(o));
+      auto a = w.Corrected();
+      auto b = w.Corrected();
+      ASSERT_TRUE(a && b);
+      EXPECT_EQ(a->pose.base.time, At(i - 1).time);
+      EXPECT_EQ(a->pose.bg, b->pose.bg);
+      if (i >= 80)
+        EXPECT_TRUE(a->pose.rest);
+    }
+    auto f = At(i);
+    f.gyro.x() = .001;
+    w.Update(f, f.time + 1000);
+    EXPECT_FALSE(w.Corrected());
+  }
+  auto late = Image(At(90));
+  ASSERT_TRUE(w.Observe(late));
+  EXPECT_FALSE(w.Corrected());
 }
 } // namespace

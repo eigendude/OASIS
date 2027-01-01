@@ -610,7 +610,7 @@ add_library(zupt_detector_core
   src/localization/ZuptDetector.cpp
 )
 
-add_library(laptop_core STATIC src/localization/Laptop.cpp)
+add_library(laptop_core STATIC src/localization/Laptop.cpp src/localization/LaptopWindow.cpp)
 target_link_libraries(laptop_core PUBLIC Eigen3::Eigen zupt_detector_core)
 add_executable(mac_sensors src/nodes/MacSensors.cpp)
 target_link_libraries(mac_sensors PRIVATE spu_reader laptop_core

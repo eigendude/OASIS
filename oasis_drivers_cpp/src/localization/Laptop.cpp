@@ -28,6 +28,7 @@ double Seconds(Stamp interval)
 {
   return interval * 1e-9;
 }
+} // namespace
 R Hinge(double opening)
 {
   return Eigen::AngleAxisd(pi / 2 - opening, V::UnitX()).toRotationMatrix();
@@ -38,7 +39,7 @@ R Turn(const V& v)
     return R::Identity();
   return Eigen::AngleAxisd(v.norm(), v.normalized()).toRotationMatrix();
 }
-bool Rotation(const R& r)
+static bool Rotation(const R& r)
 {
   return r.allFinite() && r.determinant() > 0 && (r.transpose() * r - R::Identity()).norm() < 1e-7;
 }
@@ -48,6 +49,8 @@ Cov Transport(const Cov& cov, const V& arm)
   j.block<3, 3>(0, 3) << 0, arm.z(), -arm.y(), -arm.z(), 0, arm.x(), arm.y(), -arm.x(), 0;
   return j * cov * j.transpose();
 }
+namespace
+{
 double Spread(const Pose& p, int start)
 {
   return std::sqrt(std::max(0., p.cov.diagonal().segment<3>(start).sum()));
@@ -155,28 +158,29 @@ bool Tracker::Observe(const Pose& camera)
   m_lastQuiet = 0;
   const auto& first = m_fixes.front();
   const double span = Seconds(b.time - first.time);
-  if (m_fixes.size() >= 4 && span >= .2)
+  // Evaluate every applicable veto even if another one already failed.
+  // Distinct failures overlap. A single fix has no pair statistic.
+  if (m_fixes.size() < 4)
+    s.veto |= FewFixes;
+  if (span < .2)
+    s.veto |= ShortSpan;
+  if (m_fixes.size() >= 2)
   {
-    // Include both endpoint spreads without assuming independent survey
-    // errors. Veto excursions even if the trajectory returns to its start.
-    // A new short displacement can disappear inside a long dwell.
-    // Require the most recent pair to support the limit on its own.
-    const auto& last = m_fixes[m_fixes.size() - 2];
-    const double dt = Seconds(b.time - last.time);
-    bool quiet =
-        (b.p - last.p).norm() + Spread(last, 0) + Spread(b, 0) <= dt * m_c.restSpeed &&
-        Eigen::AngleAxisd(last.r.transpose() * b.r).angle() + Spread(last, 3) + Spread(b, 3) <=
-            dt * m_c.restRate;
-    for (const auto& fix : m_fixes)
+    auto reject = [&](const Pose& a, const Pose& z, double interval, uint32_t travel, uint32_t turn)
     {
-      const double distance = (fix.p - first.p).norm() + Spread(first, 0) + Spread(fix, 0);
-      const double rotation = Eigen::AngleAxisd(first.r.transpose() * fix.r).angle() +
-                              Spread(first, 3) + Spread(fix, 3);
-      quiet &= distance <= span * m_c.restSpeed && rotation <= span * m_c.restRate;
-    }
-    if (quiet)
-      m_lastQuiet = b.time;
+      if ((z.p - a.p).norm() + Spread(a, 0) + Spread(z, 0) > interval * m_c.restSpeed)
+        s.veto |= travel;
+      if (Eigen::AngleAxisd(a.r.transpose() * z.r).angle() + Spread(a, 3) + Spread(z, 3) >
+          interval * m_c.restRate)
+        s.veto |= turn;
+    };
+    const auto& last = m_fixes[m_fixes.size() - 2];
+    reject(last, b, Seconds(b.time - last.time), PairTravel, PairTurn);
+    for (const auto& fix : m_fixes)
+      reject(first, fix, span, HistoryTravel, HistoryTurn);
   }
+  if (!s.veto)
+    m_lastQuiet = b.time;
   m_state = s;
   for (auto it = at; it != m_frames.end(); ++it)
     Advance(*m_state, *it);
@@ -279,6 +283,16 @@ std::optional<State> Tracker::Update(Frame f)
   s.ba = m_ba;
   s.bg = m_bg;
   State out = s;
+  if (f.time - s.visual > 135000000)
+    out.veto |= OldExposure;
+  if (!m_lastQuiet)
+    out.veto |= NoWitness;
+  if (!s.inertialQuiet)
+    out.veto |= InertialMoving;
+  if (w.norm() > m_c.detector.gyro_enter_threshold_rads)
+    out.veto |= GyroAboveEntry;
+  if (l.norm() > m_c.detector.accel_enter_threshold_mps2)
+    out.veto |= ForceAboveEntry;
   // Propagate the shared visual position and finite-difference velocity
   // jointly. Bound the previous pose by a sum of two PSD contributions
   // (Cauchy), never treat reuse of the newest pose as a second fix.

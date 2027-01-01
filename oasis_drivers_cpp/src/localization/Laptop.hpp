@@ -22,6 +22,11 @@ using R = Eigen::Matrix3d;
 using Cov = Eigen::Matrix<double, 6, 6>;
 using Stamp = int64_t; // Unix ns, never converted to floating-point before differencing
 
+// Transport a pose marginal from one point to another in T0 metres
+Cov Transport(const Cov& covariance, const V& offset);
+R Hinge(double opening);
+R Turn(const V& rotationVector);
+
 struct Calibration
 {
   V lens{0, .2104, 0}; // Panel to optical centre, panel metres from hinge
@@ -51,12 +56,30 @@ struct Pose
   Cov cov = Cov::Zero(); // Fixed axes, translation then rotation
 };
 
+// Nonexclusive rejections in the original visual and inertial rest gate.
+// When a pose is missing, classify support loss separately.
+enum RestVeto : uint32_t
+{
+  FewFixes = 1,
+  ShortSpan = 2,
+  PairTravel = 4,
+  PairTurn = 8,
+  HistoryTravel = 16,
+  HistoryTurn = 32,
+  OldExposure = 64,
+  InertialMoving = 128,
+  NoWitness = 256,
+  GyroAboveEntry = 512,
+  ForceAboveEntry = 1024
+};
+
 struct State
 {
   Pose base, optical; // Hinge and camera estimates including uncertainty
   R panel = R::Identity(); // Panel to T0, same origin as base
   Stamp visual{}, lid{}; // Actual sensor support, Unix ns
   double opening{}, rate{}; // Corrected opening, rad and rad/s
+  uint32_t veto{}; // RestVeto bits, including counterfactual age and entry checks
   bool inertialQuiet{}; // Detector alone cannot certify rest
   bool rateValid{}, rest{}; // Finite difference available and corroborated rest
   V velocity = V::Zero(), omega = V::Zero(); // T0 m/s and base rad/s
@@ -73,6 +96,8 @@ public:
   void Reset();
   bool Observe(const Pose& camera);
   std::optional<State> Update(Frame sample);
+  // Exposure-time hinge pose before propagation, valid until the next update
+  const Pose* Anchor() const { return m_fixes.empty() ? nullptr : &m_fixes.back(); }
   uint64_t Generation() const { return m_generation; }
 
 private:

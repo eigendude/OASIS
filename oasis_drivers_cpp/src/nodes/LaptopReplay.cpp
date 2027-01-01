@@ -7,7 +7,7 @@
  */
 
 #include "imu/spu/Decode.hpp"
-#include "localization/Laptop.hpp"
+#include "localization/LaptopWindow.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -227,11 +227,205 @@ void Replay(Tracker& tracker, std::istream& in, bool detail)
   if (!in.eof())
     throw std::runtime_error("Input failed");
 }
+// The archive format adds availability times, common survey columns and
+// stable corner identities. Preserve unsupported rows for coverage scoring.
+void Compare(const Calibration& calibration,
+             std::istream& in,
+             std::string_view method,
+             bool covariance)
+{
+  WindowOptions options;
+  const bool original = method == "original";
+  const bool immediate = method == "instant";
+  if (method == "zupt" || immediate)
+    options.corrections = true;
+  else if (method == "no-force")
+    options.force = false;
+  else if (method == "no-gyro")
+    options.gyro = false;
+  else if (method == "no-hinge")
+    options.hinge = false;
+  else if (method == "no-window")
+    options.regression = false;
+  else if (method == "lag140")
+    options.encoderDelay = 140000000;
+  else if (!original && method != "window")
+    throw std::runtime_error("Unknown comparison method");
+  Tracker baseline(calibration);
+  Window window(calibration, options);
+  std::cout << std::setprecision(13)
+            << "receipt source valid flags veto generation visual lid available opening";
+  for (auto name : {"base", "camera"})
+  {
+    for (auto field : {"x", "y", "z", "qx", "qy", "qz", "qw", "spread_m", "spread_rad"})
+      std::cout << ' ' << name << '_' << field;
+  }
+  for (auto name : {"velocity", "accel", "gyro_bias", "accel_bias", "velocity_error"})
+    for (char axis : {'x', 'y', 'z'})
+      std::cout << ' ' << name << '_' << axis;
+  std::cout << " pixel_rate relative_speed relative_rate rest";
+  if (covariance)
+    for (auto name : {"base", "camera"})
+      for (int i = 0; i < 36; ++i)
+        std::cout << ' ' << name << "_cov_" << i;
+  std::cout << '\n';
+  Stamp previous{}, delivery{};
+  uint64_t epoch{};
+  size_t accepted{}, rejected{};
+  auto emit = [&](Stamp receipt, Stamp source, const std::optional<Solution>& sol)
+  {
+    std::cout << receipt << ' ' << source << ' ' << bool(sol) << ' '
+              << (original ? (sol ? sol->flags : Unsupported) : window.Flags()) << ' '
+              << (sol ? sol->pose.veto : 0) << ' '
+              << (original ? baseline.Generation() : window.Generation());
+    if (!sol)
+    {
+      // 41 absent fields are explicitly unsupported, never zero observations
+      for (int i = 0; i < (covariance ? 113 : 41); ++i)
+        std::cout << " nan";
+    }
+    else
+    {
+      const auto& s = sol->pose;
+      std::cout << ' ' << s.visual << ' ' << s.lid << ' ' << sol->available << ' ' << s.opening;
+      for (auto* pose : {&s.base, &s.optical})
+      {
+        for (double x : pose->p)
+          std::cout << ' ' << x;
+        const Eigen::Quaterniond q(pose->r);
+        for (double x : q.coeffs())
+          std::cout << ' ' << x;
+        std::cout << ' ' << std::sqrt(pose->cov.topLeftCorner<3, 3>().trace()) << ' '
+                  << std::sqrt(pose->cov.bottomRightCorner<3, 3>().trace());
+      }
+      for (const auto& v : {s.velocity, sol->acceleration, s.bg, s.ba})
+        for (double x : v)
+          std::cout << ' ' << x;
+      if (original)
+        std::cout << " nan nan nan";
+      else
+        for (double x : sol->velocityError)
+          std::cout << ' ' << x;
+      if (original || (s.veto & ShortHistory))
+        std::cout << " nan nan nan";
+      else
+        std::cout << ' ' << sol->pixelRate << ' ' << sol->relativeSpeed << ' ' << sol->relativeRate;
+      std::cout << ' ' << s.rest;
+      if (covariance)
+        for (auto* pose : {&s.base, &s.optical})
+          for (int i = 0; i < 6; ++i)
+            for (int j = 0; j < 6; ++j)
+              std::cout << ' ' << pose->cov(i, j);
+    }
+    std::cout << '\n';
+  };
+  for (std::string row; std::getline(in, row);)
+  {
+    std::istringstream line(row);
+    std::string kind;
+    Stamp receipt{}, source{};
+    uint64_t next{};
+    Read(line, kind, receipt, source, next);
+    if (!next || source <= 0 || receipt < source || receipt < previous)
+      throw std::runtime_error("Invalid measurement clocks or epoch");
+    if (epoch != next)
+    {
+      window.Reset();
+      baseline.Reset();
+      delivery = 0;
+      epoch = next;
+    }
+    previous = receipt;
+    if (kind == "visual")
+    {
+      Observation o;
+      o.camera.time = source;
+      o.available = receipt;
+      o.epoch = epoch;
+      Read(line, o.camera.p);
+      Matrix(line, o.camera.r);
+      Matrix(line, o.camera.cov);
+      size_t count{};
+      Read(line, count);
+      if (count > 4096)
+        throw std::runtime_error("Too many common columns");
+      o.shared.resize(count);
+      for (auto& c : o.shared)
+        Matrix(line, c);
+      Read(line, count);
+      if (count > 1024)
+        throw std::runtime_error("Too many markers");
+      for (size_t j = 0; j < count; ++j)
+      {
+        int tag{};
+        Read(line, tag);
+        if (tag < 0 || tag > 65535)
+          throw std::runtime_error("Invalid marker");
+        for (int i = 0; i < 4; ++i)
+        {
+          Observation::Corner p;
+          Read(line, p.x(), p.y());
+          if (!o.pixels.emplace(4 * tag + i, p).second)
+            throw std::runtime_error("Repeated marker");
+        }
+      }
+      End(line);
+      if (original ? baseline.Observe(o.camera) : window.Observe(o))
+      {
+        delivery = receipt;
+        ++accepted;
+        if (immediate)
+          if (auto refreshed = window.Corrected())
+            emit(receipt, refreshed->pose.base.time, refreshed);
+      }
+      else
+        ++rejected;
+      continue;
+    }
+    if (kind != "imu")
+      throw std::runtime_error("Expected visual or imu");
+    Frame f;
+    f.time = source;
+    Read(line, f.lidTime, f.opening);
+    Read(line, f.force);
+    Read(line, f.gyro);
+    End(line);
+    std::optional<Solution> sol;
+    if (original)
+    {
+      if (auto state = baseline.Update(f))
+      {
+        sol.emplace();
+        sol->pose = *state;
+        sol->available = delivery;
+        sol->acceleration = state->base.r * state->linear;
+        if (state->inertialQuiet)
+          sol->flags |= QuietIMU;
+        if (state->rest)
+          sol->flags |= Confirmed;
+      }
+    }
+    else
+      sol = window.Update(f, receipt);
+    emit(receipt, source, sol);
+  }
+  if (!in.eof())
+    throw std::runtime_error("Bad event stream");
+  std::cerr << "Visual accepted " << accepted << " rejected " << rejected << '\n';
+}
 } // namespace
 int main(int argc, char** argv)
 {
   try
   {
+    std::ios::sync_with_stdio(false);
+    if (argc == 5 &&
+        (std::string_view(argv[1]) == "--window" || std::string_view(argv[1]) == "--window-cov"))
+    {
+      std::ifstream calibration(argv[2]), events(argv[3]);
+      Compare(Load(calibration), events, argv[4], std::string_view(argv[1]) == "--window-cov");
+      return std::cout ? 0 : 1;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--pairs")
     {
       std::ifstream input(argv[2]);
@@ -241,7 +435,8 @@ int main(int argc, char** argv)
     const std::string_view mode = argc == 4 ? argv[3] : "";
     if ((argc != 3 && argc != 4) || (!mode.empty() && mode != "--poses" && mode != "--no-zupt"))
       throw std::runtime_error(
-          "Usage: laptop_replay --pairs RECORDING or CALIBRATION EVENTS [--poses|--no-zupt]");
+          "Usage: laptop_replay --pairs RECORDING or CALIBRATION EVENTS "
+          "[--poses|--no-zupt] or --window[-cov] CALIBRATION TIMED_EVENTS METHOD");
     std::ifstream calibration(argv[1]), events(argv[2]);
     Tracker tracker(Load(calibration), mode != "--no-zupt");
     Replay(tracker, events, !mode.empty());
