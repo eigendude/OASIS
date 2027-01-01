@@ -7,6 +7,7 @@
  */
 
 #include "depth/metric.hpp"
+#include "ros/camera_history.hpp"
 #include "train/messages.hpp"
 #include "train/metric.hpp"
 #include "train/native_wire.hpp"
@@ -241,20 +242,196 @@ protected:
 
 TEST_F(Production, FalconSceneUsesTheWorldMeasurementAndItsOwnDeadline)
 {
-  auto falcon = node->create_publisher<Camera>("/oasis/falcon/pose", 5);
+  using State = OASIS::ROOM::State;
+  auto falcon = node->create_publisher<State>("/oasis/falcon/localization", 5);
+  auto map = node->create_publisher<Camera>("/oasis/world/j1", OASIS::LOCALIZATION::MapQuality());
   ASSERT_NO_FATAL_FAILURE(Start(false));
-  ASSERT_TRUE(Spin([&] { return falcon->get_subscription_count() == 1; }));
+  ASSERT_TRUE(
+      Spin([&] { return falcon->get_subscription_count() == 1 && map->get_subscription_count(); }));
   pose.header.stamp = rclcpp::Time(now);
-  falcon->publish(pose);
-  ASSERT_TRUE(Spin([&] { return tracker->count_publishers("/oasis/falcon/pose") == 1; }));
+  map->publish(pose);
+  executor.spin_all(1s);
+  State row;
+  row.camera = "falcon";
+  row.header = pose.header;
+  row.pose = pose.pose;
+  row.status = State::MEASURED;
+  row.observation = row.map_revision = row.generation = row.published = pose.header.stamp;
+  row.valid_until = rclcpp::Time(now + 135'000'000);
+  falcon->publish(row);
+  executor.spin_all(1s);
   const auto reply = SceneAt(now);
   ASSERT_TRUE(reply.falcon_valid);
   EXPECT_EQ(reply.falcon_observation, pose.header);
   EXPECT_EQ(reply.falcon, pose.pose);
-  Tick(750);
+  Tick(135);
   EXPECT_TRUE(SceneAt(now).falcon_valid);
-  Tick(751);
+  Tick(136);
   EXPECT_FALSE(SceneAt(now).falcon_valid);
+}
+
+TEST_F(Production, StationGridJoinsOnlyItsOwnExposureAndCannotReplaceTheMount)
+{
+  using namespace OASIS::ROOM;
+  using State = OASIS::ROOM::State;
+  auto map = node->create_publisher<Camera>("/oasis/world/j1", OASIS::LOCALIZATION::MapQuality());
+  auto station = node->create_publisher<State>("/oasis/station/localization", 10);
+  auto contact = node->create_publisher<Text>("/station/optical/contact", rclcpp::SensorDataQoS());
+  auto client = node->create_client<Cameras>("/oasis/world/cameras_at");
+  ASSERT_NO_FATAL_FAILURE(Start(false));
+  ASSERT_TRUE(Spin(
+      [&]
+      {
+        return client->service_is_ready() && map->get_subscription_count() &&
+               station->get_subscription_count() && contact->get_subscription_count();
+      }));
+  pose.header.stamp = rclcpp::Time(now);
+  map->publish(pose);
+  executor.spin_all(1s);
+  State row;
+  row.header = pose.header;
+  row.map_revision = row.generation = row.observation = row.published = pose.header.stamp;
+  row.status = State::MOUNT;
+  row.camera = "station";
+  row.pose = pose.pose;
+  row.valid_until = rclcpp::Time(now + 135'000'000);
+  station->publish(row);
+  executor.spin_all(1s);
+  auto snapshot = [&]
+  {
+    auto req = std::make_shared<Cameras::Request>();
+    req->exposure = row.header.stamp;
+    auto reply = client->async_send_request(req);
+    if (!Spin([&] { return reply.wait_for(0s) == std::future_status::ready; }))
+      throw std::runtime_error("Room request timed out");
+    const auto rows = reply.get()->cameras;
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+      EXPECT_EQ(rows[i].camera, NAMES[i]);
+      if (i != 4)
+        EXPECT_EQ(rows[i].status, State::UNAVAILABLE);
+    }
+    return rows[4];
+  };
+  EXPECT_EQ(snapshot().status, State::MOUNT);
+  const auto t = now;
+  Tick(45);
+  nlohmann::json grid = {{"schema", "oasis.station.optical/1"},
+                         {"camera", "station"},
+                         {"source", "native"},
+                         {"exposure_ns", t},
+                         {"done_ns", t + 1},
+                         {"sensor_ns", 2200},
+                         {"generation", 3},
+                         {"sequence", 12},
+                         {"revision", 1},
+                         {"parent", nullptr},
+                         {"detector", "test"},
+                         {"calibration", std::string(64, 'a')},
+                         {"status", "grid"},
+                         {"grid_median_px", 3.8},
+                         {"grid_max_px", 4.78},
+                         {"grid_contrast", -111.}};
+  const auto send = [&]
+  {
+    Text raw;
+    raw.data = grid.dump();
+    contact->publish(raw);
+    executor.spin_all(1s);
+  };
+  send();
+  auto measured = snapshot();
+  EXPECT_EQ(measured.station_grid, State::GRID_CONFLICT);
+  EXPECT_EQ(measured.station_evidence, grid.dump());
+  EXPECT_EQ(measured.pose, pose.pose);
+  EXPECT_EQ(SceneAt(t).station, pose.pose);
+  row.status = State::PREDICTED;
+  row.published = row.header.stamp = rclcpp::Time(now);
+  station->publish(row);
+  executor.spin_all(1s);
+  auto unknown = snapshot();
+  EXPECT_EQ(unknown.station_grid, State::GRID_UNKNOWN);
+  EXPECT_EQ(unknown.status, State::UNAVAILABLE);
+  grid["exposure_ns"] = now;
+  grid["done_ns"] = now + 1;
+  grid["sequence"] = 13;
+  grid["grid_median_px"] = .3;
+  grid["grid_max_px"] = 1.4;
+  grid["grid_contrast"] = 50;
+  grid["status"] = "missing";
+  Tick(65);
+  send();
+  EXPECT_EQ(snapshot().status, State::PREDICTED);
+  grid["grid_contrast"] = 51;
+  send();
+  EXPECT_EQ(snapshot().status, State::UNAVAILABLE);
+  EXPECT_TRUE(snapshot().station_evidence.empty());
+}
+
+TEST(CameraHistory, DelayedMeasurementsCoverTransportButMissesEndTheInterval)
+{
+  using namespace OASIS::ROOM;
+  using State = OASIS::ROOM::State;
+  OASIS::ROOM::History history;
+  State row;
+  row.header.frame_id = BASE_FRAME;
+  row.header.stamp = row.published = row.observation = row.generation = row.map_revision =
+      rclcpp::Time(10, 0);
+  const auto t = Ns(row.header.stamp);
+  row.received = rclcpp::Time(t + 236'000'000);
+  row.status = State::MEASURED;
+  row.pose = Distribution(cv::Affine3d::Identity(), cv::Matx33d::eye() * .1, .01);
+  history.Map(row.map_revision);
+  for (const std::string camera : {"desk", "satellite", "falcon", "hallway"})
+  {
+    row.camera = camera;
+    const auto age = OASIS::LOCALIZATION::ProjectionCoverage(camera, true);
+    row.valid_until = rclcpp::Time(t + age);
+    ASSERT_TRUE(history.Add(row));
+    EXPECT_EQ(history.At(camera, t + age).status, State::PREDICTED);
+    EXPECT_EQ(history.At(camera, t + age + 1).status, State::UNAVAILABLE);
+    if (camera != "hallway")
+      EXPECT_EQ(history.At(camera, t + 210'000'000).status, State::PREDICTED);
+    auto miss = row;
+    miss.published = miss.header.stamp = rclcpp::Time(t + 60'000'000);
+    miss.status = State::UNAVAILABLE;
+    ASSERT_TRUE(history.Add(miss));
+    EXPECT_EQ(history.At(camera, t + 80'000'000).status, State::UNAVAILABLE);
+  }
+}
+
+TEST(CameraHistory, SourceAgeCovarianceWithdrawalAndMapChange)
+{
+  using namespace OASIS::ROOM;
+  using State = OASIS::ROOM::State;
+  OASIS::ROOM::History history;
+  State row;
+  row.header.frame_id = BASE_FRAME;
+  row.header.stamp = row.published = row.received = row.inertial = rclcpp::Time(20, 0);
+  row.observation = row.generation = row.map_revision = rclcpp::Time(10, 0);
+  row.valid_until = rclcpp::Time(20, 135000000);
+  row.status = State::STATIONARY;
+  row.camera = "hallway";
+  row.pose = Distribution(cv::Affine3d::Identity(), cv::Matx33d::eye() * .1, .01);
+  EXPECT_FALSE(history.Add(row));
+  history.Map(row.map_revision);
+  ASSERT_TRUE(history.Add(row));
+  const auto t = Ns(row.header.stamp);
+  EXPECT_EQ(history.At("hallway", t - 1).status, State::UNAVAILABLE);
+  const auto held = history.At("hallway", t + 100'000'000);
+  EXPECT_EQ(held.observation, row.observation);
+  EXPECT_EQ(held.status, State::STATIONARY);
+  EXPECT_NEAR(held.pose.covariance[0] - row.pose.covariance[0], .0201, 1e-8);
+  EXPECT_EQ(history.At("hallway", t + 135'000'001).status, State::UNAVAILABLE);
+  State bad = row;
+  bad.header.stamp = bad.published = bad.received = rclcpp::Time(t + 1);
+  bad.pose.covariance[0] = -1;
+  ASSERT_TRUE(history.Add(bad));
+  EXPECT_EQ(history.At("hallway", t + 1).status, State::UNAVAILABLE);
+  EXPECT_FALSE(history.Add(row));
+  history.Map(rclcpp::Time(21, 0));
+  EXPECT_FALSE(history.Add(row));
+  EXPECT_EQ(history.At("hallway", t).status, State::UNAVAILABLE);
 }
 
 TEST_F(Production, StationLensFollowsOnlyTheExactT0Registration)
@@ -486,7 +663,7 @@ TEST_F(Production, MissingBackgroundAndInvalidPose)
   pose = valid;
   for (int t : {40, 80, 120})
     ASSERT_NO_FATAL_FAILURE(Feed(t));
-  EXPECT_TRUE(SceneAt(now).hallway_valid);
+  EXPECT_FALSE(SceneAt(now).hallway_valid) << "Raw tracking inputs cannot publish a room pose";
   EXPECT_FALSE(SceneAt(now).boxcar_valid);
   EXPECT_FALSE(current || direct);
 }

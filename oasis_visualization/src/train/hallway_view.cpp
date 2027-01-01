@@ -106,7 +106,7 @@ void HallwayView::Observe(const Scene& scene,
     return;
   const bool quiet = m_up && ns >= m_force && ns - m_force <= FORCE_AGE && m_force > m_quietSince;
   const bool agrees = m_camera && ConfirmsHallway(scene, corners, m_camera->camera.pose.inv());
-  auto camera = measured;
+  const auto& camera = measured;
   if (count == 1)
   {
     const auto& quad = *corners[slot];
@@ -132,14 +132,6 @@ void HallwayView::Observe(const Scene& scene,
     // independent pair even when a prior picks one planar branch.
     Cancel(ns);
     return;
-  }
-  // A display can receive the ink before the pose topic. Resolve only
-  // a complete pair using the same joint solver, never an older view.
-  if (!camera)
-  {
-    Camera independent;
-    if (RegisterHallway(scene, corners, {}, &independent))
-      camera = independent;
   }
   if (!camera || !ConfirmsHallway(scene, corners, camera->pose.inv()))
   {

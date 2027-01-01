@@ -6,6 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
+#include "ros/camera_history.hpp"
 #include "ros/guide_calibration.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
@@ -79,7 +80,9 @@ protected:
                          "-r",
                          "__ns:=/depth_pose_test",
                          "-r",
-                         "/oasis/hallway/optical_pose:=optical_pose",
+                         "/oasis/world/cameras:=cameras",
+                         "-r",
+                         "/oasis/world/apriltags:=landmarks",
                          "-r",
                          "/oasis/hallway/imu:=imu",
                          "-r",
@@ -277,9 +280,49 @@ TEST(GuideCalibration, AcceptsOnlyNativeColourModelsOnTheExpectedGrid)
 class HallwayRendererTest : public ImageAnnotatorTest
 {
   bool Hallway() const override { return true; }
+
+protected:
+  using CameraState = OASIS::ROOM::State;
+  rclcpp::Publisher<CameraState>::SharedPtr cameras;
+  rclcpp::Publisher<OASIS::LOCALIZATION::Map>::SharedPtr landmarks;
+
+  void Connect()
+  {
+    using namespace OASIS::LOCALIZATION;
+    cameras = m_camera->create_publisher<CameraState>("cameras", 10);
+    landmarks = m_camera->create_publisher<Map>("landmarks", MapQuality());
+    ImageAnnotatorTest::Connect();
+    ASSERT_TRUE(SpinUntil(
+        [&] { return landmarks->get_subscription_count() && cameras->get_subscription_count(); }));
+    Map map;
+    map.header.frame_id = OASIS::TRAIN::BASE_FRAME;
+    map.header.stamp.nanosec = 1;
+    landmarks->publish(map);
+    m_executor.spin_all(1s);
+  }
+
+  void Relay(const std::string& name,
+             const OASIS::LOCALIZATION::Stamped& camera,
+             int64_t support = 0)
+  {
+    CameraState row;
+    row.camera = name;
+    row.header = camera.header;
+    row.pose = camera.pose;
+    row.status = support ? CameraState::STATIONARY : CameraState::MEASURED;
+    row.observation = row.published = row.received = row.header.stamp;
+    row.generation.nanosec = row.map_revision.nanosec = 1;
+    if (support)
+    {
+      row.inertial = row.header.stamp;
+      row.observation = rclcpp::Time(support);
+    }
+    row.valid_until = rclcpp::Time(OASIS::ROOM::Ns(row.header.stamp) + 135'000'000);
+    cameras->publish(row);
+  }
 };
 
-TEST_F(HallwayRendererTest, HoldsAQuietPairThroughMissingSceneAndBlankFrames)
+TEST_F(HallwayRendererTest, UsesOnlyTheRelayedHoldAndRespectsItsExpiry)
 {
   using namespace OASIS::TRAIN;
   using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
@@ -292,40 +335,14 @@ TEST_F(HallwayRendererTest, HoldsAQuietPairThroughMissingSceneAndBlankFrames)
   View::ConstSharedPtr eye;
   auto views = m_camera->create_subscription<View>("image_annotator/view/pose", qos,
                                                    [&](View::ConstSharedPtr msg) { eye = msg; });
-  // The tracker can lack the very pair solved locally by the display
-  auto service = m_camera->create_service<Query>(
-      "scene_at",
-      [](Query::Request::SharedPtr request, Query::Response::SharedPtr reply)
-      {
-        reply->header = request->exposure;
-        reply->header.frame_id = BASE_FRAME;
-        reply->hallway_valid = false;
-      });
   Connect();
-  ASSERT_TRUE(SpinUntil(
-      [&]
-      {
-        return imu->get_intra_process_subscription_count() == 1 &&
-               tags->get_intra_process_subscription_count() == 1 &&
-               views->get_publisher_count() == 1;
-      }));
+  EXPECT_EQ(imu->get_subscription_count(), 0u);
   const auto header = [](int ms)
   {
     std_msgs::msg::Header h;
     h.frame_id = "kinect2_rgb_optical_frame";
     h.stamp = rclcpp::Time(int64_t(ms) * 1000000);
     return h;
-  };
-  auto force = [&](int ms, double x)
-  {
-    Imu m;
-    m.header = header(ms);
-    m.linear_acceleration.x = x;
-    m.linear_acceleration.y = -9.8;
-    m.linear_acceleration_covariance[0] = m.linear_acceleration_covariance[4] =
-        m.linear_acceleration_covariance[8] = 1.;
-    imu->publish(m);
-    m_executor.spin_all(1s);
   };
   auto render = [&](int ms, const cv::Affine3d* detected, const cv::Affine3d* expected)
   {
@@ -374,18 +391,14 @@ TEST_F(HallwayRendererTest, HoldsAQuietPairThroughMissingSceneAndBlankFrames)
     ASSERT_TRUE(pose);
     EXPECT_LT(cv::norm(pose->inv().matrix - expected->matrix), 1e-4);
   };
-  force(100, 0.);
-  force(200, 0.);
-  render(210, &scene.hallway, &scene.hallway);
-  const auto moved = cv::Affine3d(cv::Vec3d(0, .02, 0), cv::Vec3d()) * scene.hallway;
-  render(277, &moved, &moved);
-  render(310, nullptr, &moved);
-  for (int ms = 400; ms <= 1300; ms += 100)
-    force(ms, 0.);
-  render(1310, nullptr, &moved);
-  force(1400, .8);
-  render(1410, nullptr, nullptr);
-  render(1477, &scene.hallway, &scene.hallway);
+  OASIS::LOCALIZATION::Stamped fix;
+  fix.pose = Distribution(scene.hallway.inv(), cv::Matx33d::eye() * .001, .01);
+  fix.header = header(1310);
+  fix.header.frame_id = BASE_FRAME;
+  Relay("hallway", fix, 210'000'000);
+  render(1310, nullptr, &scene.hallway);
+  render(1445, nullptr, &scene.hallway);
+  render(1446, nullptr, nullptr);
 }
 
 TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
@@ -396,19 +409,12 @@ TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
   using V = cv::Vec3d;
 
   const Scene survey(SurveyPath());
-  auto eye = m_camera->create_publisher<Stamped>("optical_pose", 5);
-  auto desk = m_camera->create_publisher<Stamped>("desk_pose", 5);
-  auto satellite = m_camera->create_publisher<Stamped>("satellite_pose", 5);
   auto deskInfo = m_camera->create_publisher<Info>("desk_info", 1);
   auto satelliteInfo = m_camera->create_publisher<Info>("satellite_info", 1);
   Connect();
   ASSERT_TRUE(SpinUntil(
       [&]
-      {
-        return eye->get_subscription_count() && desk->get_subscription_count() &&
-               satellite->get_subscription_count() && deskInfo->get_subscription_count() &&
-               satelliteInfo->get_subscription_count();
-      }));
+      { return deskInfo->get_subscription_count() && satelliteInfo->get_subscription_count(); }));
 
   auto observe = [&](unsigned ms, const cv::Affine3d& pose)
   {
@@ -421,7 +427,7 @@ TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
   auto render = [&](unsigned ms, cv::Mat& result)
   {
     SCOPED_TRACE(ms);
-    eye->publish(observe(ms, survey.hallway.inv()));
+    Relay("hallway", observe(ms, survey.hallway.inv()));
     m_executor.spin_all(1s);
     auto image = MakeFrame(ms);
     image->header.frame_id = "kinect2_rgb_optical_frame";
@@ -443,7 +449,7 @@ TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
   // Separate halves of the registered HD image, looking back at the Kinect
   const auto left = survey.hallway.inv() * cv::Affine3d(V(0, 3., .2), V(-.6, -.2, 1.9));
   const auto right = survey.hallway.inv() * cv::Affine3d(V(0, 3.2, -.1), V(.6, -.2, 1.9));
-  desk->publish(observe(20, left));
+  Relay("desk", observe(20, left));
   Info info;
   info.header.frame_id = "desk_camera_optical_frame";
   info.header.stamp.nanosec = 20000000;
@@ -457,7 +463,7 @@ TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
   ASSERT_NO_FATAL_FAILURE(render(20, deskOnly));
   EXPECT_GT(cv::norm(empty, deskOnly, cv::NORM_INF), 0);
 
-  satellite->publish(observe(100, right));
+  Relay("satellite", observe(100, right));
   info.header.frame_id = "satellite_camera_optical_frame";
   info.header.stamp.nanosec = 99000000;
   info.width = 1280;
@@ -472,9 +478,12 @@ TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
   EXPECT_GT(cv::norm(body, both, cv::NORM_INF), 0);
   EXPECT_EQ(cv::norm(deskOnly.colRange(0, 960), both.colRange(0, 960), cv::NORM_INF), 0);
 
-  // The interpolated pose still uses the earlier valid calibration.
+  // Each pose uses its source calibration. A future packet cannot replace it.
+  Relay("desk", observe(145, left));
+  deskLens.header.stamp.nanosec = 145000000;
+  deskInfo->publish(deskLens);
   // At the next real sample the wrong optical frame hides only the guide.
-  satellite->publish(observe(200, right));
+  Relay("satellite", observe(200, right));
   info.header.stamp.nanosec = 200000000;
   info.header.frame_id = "desk_camera_optical_frame";
   satelliteInfo->publish(info);
@@ -485,28 +494,20 @@ TEST_F(HallwayRendererTest, JoinsEachLaptopToItsOwnSourceExposure)
 
   info.header.frame_id = "satellite_camera_optical_frame";
   satelliteInfo->publish(info);
-  // Invalid covariance cannot extend the 750 ms hold
-  auto bad = observe(700, left);
+  // A corrupt newer row cannot expose an older transform
+  auto bad = observe(215, left);
   bad.pose.covariance[0] = -1;
-  satellite->publish(bad);
-  ASSERT_NO_FATAL_FAILURE(render(771, frame));
-  EXPECT_EQ(cv::norm(frame.colRange(0, 960), empty.colRange(0, 960), cv::NORM_INF), 0);
-  EXPECT_EQ(cv::norm(frame.colRange(960, 1920), both.colRange(960, 1920), cv::NORM_INF), 0);
-
-  // Reacquire Desk at a new pose while Satellite reaches its own deadline
-  desk->publish(observe(800, left * cv::Affine3d(V(.2, .1, .1), V(.08, 0, 0))));
+  Relay("satellite", bad);
+  ASSERT_NO_FATAL_FAILURE(render(216, frame));
+  EXPECT_EQ(cv::norm(frame, deskOnly, cv::NORM_INF), 0);
+  ASSERT_NO_FATAL_FAILURE(render(281, frame));
+  EXPECT_EQ(cv::norm(frame, empty, cv::NORM_INF), 0);
+  Relay("desk", observe(800, left));
   deskLens.header.stamp.nanosec = 800000000;
   deskInfo->publish(deskLens);
-  cv::Mat moved;
-  ASSERT_NO_FATAL_FAILURE(render(950, moved));
-  EXPECT_GT(cv::norm(moved.colRange(0, 960), both.colRange(0, 960), cv::NORM_INF), 0);
-  EXPECT_EQ(cv::norm(moved.colRange(960, 1920), both.colRange(960, 1920), cv::NORM_INF), 0);
-  ASSERT_NO_FATAL_FAILURE(render(951, frame));
-  EXPECT_EQ(cv::norm(frame.colRange(0, 960), moved.colRange(0, 960), cv::NORM_INF), 0);
-  EXPECT_EQ(cv::norm(frame.colRange(960, 1920), empty.colRange(960, 1920), cv::NORM_INF), 0);
-
-  // Rewinding the clock must not revive either original observation
-  ASSERT_NO_FATAL_FAILURE(render(110, frame));
+  ASSERT_NO_FATAL_FAILURE(render(935, frame));
+  EXPECT_EQ(cv::norm(frame, deskOnly, cv::NORM_INF), 0);
+  ASSERT_NO_FATAL_FAILURE(render(936, frame));
   EXPECT_EQ(cv::norm(frame, empty, cv::NORM_INF), 0);
 }
 
@@ -516,11 +517,9 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   using namespace OASIS::TRAIN;
   const Scene survey(SurveyPath());
   auto desks = m_camera->create_publisher<DeskMap>("desks", MapQuality());
-  auto poses = m_camera->create_publisher<Stamped>("optical_pose", 5);
   Stamped camera;
   camera.header.frame_id = OASIS::TRAIN::BASE_FRAME;
   camera.pose = Distribution(survey.hallway.inv(), cv::Matx33d::eye() * .003, .025);
-  auto falcon = m_camera->create_publisher<Stamped>("falcon_pose", 5);
   Stamped ship;
   ship.header.frame_id = BASE_FRAME;
   ship.pose =
@@ -545,7 +544,9 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
       });
   Connect();
   ASSERT_TRUE(SpinUntil([&] { return desks->get_subscription_count() == 1; }));
-  desks->publish(DeskLandmarks(DESK_SURVEY));
+  auto surveyMap = DeskLandmarks(DESK_SURVEY);
+  surveyMap.header.stamp.nanosec = 1;
+  desks->publish(surveyMap);
   m_executor.spin_all(1s);
 
   auto render = [&](unsigned ms)
@@ -574,7 +575,7 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   auto observe = [&](unsigned ms)
   {
     camera.header.stamp.nanosec = ms * 1000000;
-    poses->publish(camera);
+    Relay("hallway", camera);
     m_executor.spin_all(1s);
   };
 
@@ -633,7 +634,7 @@ TEST_F(HallwayRendererTest, KeepsLiveDesksThroughSceneTimeoutsWithoutReusingTheC
   auto fix = [&](unsigned ms)
   {
     ship.header.stamp.nanosec = ms * 1000000;
-    falcon->publish(ship);
+    Relay("falcon", ship);
     observe(ms);
   };
   late = true;

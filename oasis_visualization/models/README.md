@@ -52,18 +52,15 @@ car and pose strokes are drawn over the result.
 
 ### Falcon during occlusion
 
-Falcon normally requires a scene fix or a pair of agreeing fixed
-prints within 750 ms. To keep drawing during a longer obstruction
-or a scene timeout, the renderer checks the stamped measurements on
-`/oasis/falcon/zupt`. Both the original camera observation and the
-confirming pair must fall in the same uninterrupted stationary period
-as the image. The zero twist alone cannot distinguish motion. The
-detector reports stationary variance on all six axes when at rest.
+Precision’s localizer checks the stamped measurements on
+`/oasis/falcon/zupt`. A verified pair of fixed prints must belong to
+the same uninterrupted stationary period as the image. The zero twist
+alone cannot distinguish motion. The detector reports stationary variance
+on all six axes when at rest. The renderer draws the pose supplied by MP.
 
 Motion, a sample gap over 135 ms, a clock reset or conflicting prints
 end the extension. A single print or the movable TV cannot start it.
-ZUPT cannot detect every smooth displacement. Only the local projection
-persists. Each image uses new camera pixels and any car must come from
+ZUPT cannot detect every smooth displacement. The original visual timestamp persists. Each image uses new camera pixels and any car must come from
 that image’s scene reply.
 
 ## Camera models in train views
@@ -112,9 +109,9 @@ stays level in T0 and the panel follows the optical forward direction.
 The approximate notch marker is 210.4 mm above the hinge in panel
 coordinates. The mint guide keeps all measured optical roll.
 
-The renderer joins `/oasis/desk/pose` and `/oasis/desk/hd/camera_info`
-by source stamp. It interpolates mobile poses across gaps under 300 ms
-and expires support after 750 ms. A missing calibration hides the guide.
+The renderer joins Desk’s state from `/oasis/world/cameras` with
+`/oasis/desk/hd/camera_info` by source stamp.
+A missing calibration hides the guide.
 The current full-frame 1920 × 1080 stream reports zero distortion so
 its cap is flat. The laptop is independent of the three rail tables.
 
@@ -128,7 +125,7 @@ upright panel. The solver anchors this point to the observed optical
 origin. Both the live and orbit views keep the hinge and base level
 in T0 while the lid follows the camera's forward axis.
 
-Hallway reads only `/oasis/satellite/pose` and
+Hallway reads Satellite’s state from `/oasis/world/cameras` and
 `/oasis/satellite/hd/camera_info` for this laptop. Precision's
 [HD scaler](../../docs/macbook-camera.md#lego-satellite) preserves the
 native 1280 × 720 grid and exposure stamp. The cyan guide uses the
@@ -136,17 +133,16 @@ unmirrored pixel centres, plumb-bob distortion and full optical rotation
 including roll. Its rim lies at optical Z of 0.50 m before clipping.
 The current calibration is provisional and for display only.
 
-Each laptop has its own pose history and calibration. Interpolation
-uses the earlier source exposure's exact CameraInfo. Missing or invalid
-calibration hides that guide alone. After 750 ms without pose support
-both the laptop and its guide disappear. A queued orbit draw retains
+Each laptop uses the calibration at its own source exposure. A missing
+or invalid calibration hides that guide alone. A withdrawal or an expired
+packet hides both laptop and guide. A queued orbit draw retains
 the guides for its exposure across later calibration changes.
 
 ### Station Camera Module 2
 
-[Station-CM2.glb](Station-CM2.glb) contains 2,480 triangles. Use the
-fixed T0-from-optical survey carried by `SceneAt.station` or the local
-survey on a missing reply in a registered view. Its glass is the origin.
+[Station-CM2.glb](Station-CM2.glb) contains 2,480 triangles. Use the live
+T0 mount carried by `SceneAt.station`. Hide the model when the mount
+is missing. Its glass is the origin.
 The inverse marker flips X and Y exactly once, using the nominal
 socket-down registration. The IMX219 survey supplies the raw 640 × 480
 lens. The violet guide inverts 32 pixel centers per edge clockwise from
@@ -251,14 +247,10 @@ including the canopy and engine hose.
 
 All other train views load the [model](../src/train/camera_model.cpp).
 `SceneAt` supplies T0 from Falcon optical at the image exposure. The
-renderer requires a valid pose and a supporting observation no more
-than 750 ms old. If a Hallway scene query
-times out, the HUD uses the tracker’s own `/oasis/falcon/pose`
-input only while the last positive scene observation is still valid.
-The optical sample must be at least as new as that observation and
-no more than 135 ms before the exposure. An explicit invalid reply
-disables the fallback. Neither a timeout nor a local sample can renew
-the scene confirmation.
+renderer requires a valid pose and a causal visual observation.
+If a scene query times out, the HUD uses the last covered sample
+from [MP’s room camera history](../../docs/camera-localization.md#room-camera-state).
+An explicit invalid reply disables that fallback until a newer sample.
 For a GLB point `p` and the computed mount `a`, flip port and up to
 obtain optical right and down, keeping forward along the mandibles.
 
@@ -421,13 +413,13 @@ exposure can draw the car.
 
 ### Moving and covering the Kinect
 
-The Hallway HUD assumes the Kinect rests between hand moves. It can
+Cinder’s Hallway localizer assumes the Kinect rests between hand moves. It can
 retain its view for as long as the accelerometer stays quiet, even
 without any visible tags. It keeps rendering new depth frames. A slow
 horizontal swivel or a smooth slide can escape the accelerometer.
 This installation assumes there is no such motion while blind.
 
-The annotator checks every causal `/oasis/hallway/imu` sample against
+The localizer checks every causal `/oasis/hallway/imu` sample against
 the starting specific force vector in the optical frame. Two consistent
 samples establish quiet. Invalid data, a gap over 200 ms or a change
 over 0.203 m/s² cancels the hold and interrupts an orbit. Quiet alone
@@ -444,13 +436,12 @@ edge jump more than 0.5 px to opposite sides of its original line,
 the detector may have followed a passing object. The quad must still
 be in frame and preserve its winding. A coherent shift cancels the view.
 A single print cannot choose a new pose. A resolved pair can update
-the camera immediately. Without established quiet, the local
-camera lasts at most 135 ms.
+the camera immediately. Without established quiet, the camera
+pose lasts at most 135 ms.
 
-This projection exists only in the annotator. It retains the original
-visual time and expands the camera uncertainty with age. No estimate
-from this path enters registration, scene service history, or train
-tracking. The `image_annotator/view/pose` diagnostic follows the rendered
+Cinder publishes the visual time and expanded pose uncertainty to MP.
+A hold can enter room queries and HUD projections. It cannot enter train
+tracking or the independent measurement stream. The `image_annotator/view/pose` diagnostic follows the rendered
 eye, including virtual motion.
 
 ### Orbit playback

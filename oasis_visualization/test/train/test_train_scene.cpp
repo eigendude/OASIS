@@ -10,6 +10,7 @@
 #include "localization/camera.hpp"
 #include "localization/station.hpp"
 #include "ros/falcon_zupt.hpp"
+#include "train/falcon_view.hpp"
 #include "train/messages.hpp"
 #include "train/overlay.hpp"
 #include "train/station_rim.hpp"
@@ -903,7 +904,7 @@ void FalconPair(Query::Response& reply, apriltag_msgs::msg::AprilTagDetectionArr
 }
 } // namespace
 
-TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
+TEST(TrainOverlay, DelayedPrintsCannotRestoreAWithdrawnFalcon)
 {
   // Full survey fix followed by only tag 0 and 3 in dim light. The
   // detector is 300 ms behind the image presented for each scene query.
@@ -930,91 +931,52 @@ TEST(TrainOverlay, DelayedPrintsConfirmFalconWithoutPaintingOldPixels)
   const cv::Rect board(1120, 609, 64, 180);
   const cv::Rect zero(1250, 420, 170, 350);
   ASSERT_GT(cv::norm(full(board), raw(board), cv::NORM_INF), 80.);
-  ASSERT_GT(cv::norm(full(zero), raw(zero), cv::NORM_INF), 80.);
+  ASSERT_EQ(cv::norm(full(zero), raw(zero), cv::NORM_INF), 0.);
 
   reply.falcon_valid = false;
-  // A newer partial observation can support the same projection. Its
-  // subpixel jitter must not move the painted payload or the outline.
-  tags.detections[0].corners[0].x += 1.;
-  const auto partial = frame(800, 500);
-  EXPECT_EQ(cv::norm(partial, full, cv::NORM_INF), 0.);
-  // tag 0 alone can corroborate that pair until its original expiry.
-  // Seeing tag 0 again must never move the expiry time forward.
-  const auto distant = tags.detections.back();
-  tags.detections.pop_back();
-  EXPECT_EQ(cv::norm(frame(900, 600), full, cv::NORM_INF), 0.);
-  const auto tagZero = tags.detections.front();
-  tags.detections = {distant};
-  EXPECT_EQ(cv::norm(frame(1000, 700), full, cv::NORM_INF), 0.);
+  EXPECT_EQ(cv::norm(frame(800, 500), raw, cv::NORM_INF), 0.);
+  EXPECT_EQ(cv::norm(frame(900, 900)(board), raw(board), cv::NORM_INF), 0.);
   tags.detections.clear();
-  EXPECT_EQ(cv::norm(frame(1100, 800), full, cv::NORM_INF), 0.);
-  tags.detections = {tagZero};
-  EXPECT_EQ(cv::norm(frame(1250, 950), full, cv::NORM_INF), 0.);
-  EXPECT_EQ(cv::norm(frame(1251, 951), raw, cv::NORM_INF), 0.);
-  // Even a matching sheet cannot renew the pose alongside tag 0
-  AddPrint(tags, 7, {{{1005, 487}, {1027, 487}, {1027, 456}, {1007, 457}}});
-  EXPECT_EQ(cv::norm(frame(1255, 955), raw, cv::NORM_INF), 0.);
-  tags.detections.back() = distant;
-  EXPECT_EQ(cv::norm(frame(1260, 500), raw, cv::NORM_INF), 0.);
-  EXPECT_EQ(cv::norm(frame(1300, 1310), raw, cv::NORM_INF), 0.);
-
-  reply.falcon_valid = true;
-  frame(1400, 1100);
-  reply.falcon_valid = false;
-  tags.detections[1].corners[2].x += 20.;
-  EXPECT_EQ(cv::norm(frame(1500, 1200), raw, cv::NORM_INF), 0.);
-  tags.detections.pop_back();
-  EXPECT_EQ(cv::norm(frame(1600, 1300), raw, cv::NORM_INF), 0.);
-  tags.detections.clear();
-  EXPECT_EQ(cv::norm(frame(1700, 1400), raw, cv::NORM_INF), 0.);
+  EXPECT_EQ(cv::norm(frame(1000, 1000), raw, cv::NORM_INF), 0.);
 }
 
-TEST(TrainOverlay, StationaryFalconKeepsOnlyAPairVerifiedInThisRun)
+TEST(FalconView, StationaryKeepsOnlyAPairVerifiedInThisRun)
 {
   using namespace std::chrono_literals;
-  Overlay renderer(Overlay::View::Falcon);
+  const Scene scene(SurveyPath());
   Query::Response reply;
   apriltag_msgs::msg::AprilTagDetectionArray tags;
   FalconPair(reply, tags);
-  reply.falcon_observation.frame_id = BASE_FRAME;
-  tags.header.stamp = reply.falcon_observation.stamp;
-  const cv::Mat raw(1080, 1920, CV_8UC3, cv::Scalar::all(42));
-  const cv::Rect board(1120, 609, 64, 180);
-  const auto visible = [&](std::chrono::milliseconds t, std::chrono::milliseconds since,
-                           bool timeout = false, bool noTags = false)
+  const auto measured = OASIS::LOCALIZATION::Read(reply.falcon);
+  Corners corners(scene.prints.size()), blank(scene.prints.size());
+  for (const auto& tag : tags.detections)
   {
-    auto image = raw.clone();
-    const rclcpp::Time exposure(std::chrono::nanoseconds(t).count());
-    reply.header.stamp = exposure;
-    renderer.Draw(image, timeout ? nullptr : &reply, noTags ? nullptr : &tags, exposure.seconds(),
-                  {}, {}, {}, {}, {}, {}, {}, {}, {}, nullptr,
-                  StationaryInterval::Window{since, t});
-    return cv::norm(image(board), raw(board), cv::NORM_INF) > 80.;
-  };
-  ASSERT_TRUE(visible(10300ms, 9s));
-  reply.falcon_valid = false;
-  tags.detections.clear();
-  EXPECT_TRUE(visible(12s, 9s));
-  EXPECT_TRUE(visible(14s, 9s, true, true));
-  EXPECT_FALSE(visible(15s, 11s, true, true));
-  EXPECT_FALSE(reply.falcon_valid);
-  EXPECT_EQ(reply.falcon_observation.stamp.sec, 10);
-
-  FalconPair(reply, tags);
-  reply.falcon_observation.stamp.sec = 16;
-  tags.header.stamp.sec = 16;
-  ASSERT_TRUE(visible(16300ms, 11s));
-  reply.falcon_valid = false;
-  tags.detections.resize(1);
-  tags.header.stamp.sec = 17;
-  EXPECT_TRUE(visible(17s, 11s));
-  tags.detections.front().corners.front().x += 20.;
-  tags.header.stamp.sec = 18;
-  EXPECT_FALSE(visible(18s, 11s, true));
-  EXPECT_FALSE(visible(19s, 11s, true, true));
+    auto& quad = corners[scene.Find(tag.family, tag.id).value()].emplace();
+    for (size_t i = 0; i < 4; ++i)
+      quad[i] = {tag.corners[i].x - .5, tag.corners[i].y - .5};
+  }
+  StationaryInterval rest;
+  FalconView view;
+  rest.Observe(10s, true);
+  ASSERT_TRUE(view.Observe(scene, 10'000'000'000, corners, measured, rest.At(10s)));
+  for (auto t = 10100ms; t <= 13000ms; t += 100ms)
+    rest.Observe(t, true);
+  auto held = view.Observe(scene, 13'000'000'000, blank, {}, rest.At(13s));
+  ASSERT_TRUE(held);
+  EXPECT_EQ(held->source, 10'000'000'000);
+  EXPECT_GT(held->camera.covariance(0, 0), measured.covariance(0, 0));
+  rest.Observe(13010ms, false);
+  rest.Observe(13020ms, true);
+  EXPECT_FALSE(view.Observe(scene, 13'020'000'000, blank, {}, rest.At(13020ms)));
+  ASSERT_TRUE(view.Observe(scene, 13'030'000'000, corners, measured, rest.At(13030ms)));
+  for (auto& quad : corners)
+    if (quad)
+      (*quad)[0].x += 25;
+  EXPECT_FALSE(view.Observe(scene, 13'040'000'000, corners, {}, rest.At(13040ms)));
+  EXPECT_FALSE(view.Observe(scene, 13'050'000'000, blank, {}, rest.At(13050ms)));
 }
 
-TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
+TEST(TrainOverlay, FalconRejectsDelayedPrintsDuringAPoseGap)
 {
   // Falcon exposure 1797817822010441710. The last scene fix is 800 ms
   // old, but the renderer has four prints from 267 ms before the image.
@@ -1055,31 +1017,8 @@ TEST(TrainOverlay, FalconChecksDelayedPrintsIndependentlyDuringAPoseGap)
     renderer.Draw(image, &reply, &tags, 10.8);
   };
   render();
-  const cv::Rect zero(1250, 420, 170, 350);
-  const cv::Rect board(1120, 609, 64, 180);
-  const cv::Rect rejected(995, 450, 45, 45);
-  EXPECT_GT(cv::norm(image(board), raw(board), cv::NORM_INF), 80.);
-  EXPECT_GT(cv::norm(image(zero), raw(zero), cv::NORM_INF), 80.);
-  EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
-
-  // A single inconsistent fixed print can still be rejected
-  tags.detections.back().id = 6;
-  render();
-  EXPECT_GT(cv::norm(image(board), raw(board), cv::NORM_INF), 80.);
-  EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
-  tags.detections.back().id = 7;
-
-  // The movable sheet cannot outvote a bad fixed print. Once the bad
-  // print is removed, tag 0 and 4 can verify the pose on their own.
-  tags.detections[1].corners[0].x += 20.;
-  render();
   EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
-  tags.detections.erase(tags.detections.begin() + 1);
-  render();
-  EXPECT_GT(cv::norm(image(board), raw(board), cv::NORM_INF), 80.);
-  EXPECT_EQ(cv::norm(image(rejected), raw(rejected), cv::NORM_INF), 0.);
   tags.detections.pop_back();
-  tags.detections[0].corners[0].x += 20.;
   render();
   EXPECT_EQ(cv::norm(image, raw, cv::NORM_INF), 0.);
 }

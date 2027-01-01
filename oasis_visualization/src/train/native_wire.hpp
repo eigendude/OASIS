@@ -14,6 +14,15 @@
 
 namespace OASIS::TRAIN
 {
+// Station checks its installed grid on the same pixels used by MP.
+// This is a consistency test, with no independent pose information.
+struct StationGridCheck
+{
+  int64_t exposure; // ROS exposure time in ns
+  bool aligned; // All onboard grid and contrast checks passed
+};
+StationGridCheck ReadStationGrid(std::string_view bytes, int64_t receipt);
+
 // Compact producer v1, bound to the subscribed topic and the receiving
 // DDS writer. Retain the original wire externally by digest.
 struct NativeContact

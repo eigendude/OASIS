@@ -12,7 +12,7 @@
 
 namespace OASIS::TRAIN
 {
-// Display-only. The Kinect rests between hand moves. Quiet specific force
+// Projection support only. The Kinect rests between hand moves. Quiet specific force
 // cannot rule out slow yaw or uniform translation. Always test current ink.
 class HallwayView
 {
@@ -32,6 +32,7 @@ public:
                const std::optional<LOCALIZATION::Estimate>& measured);
   void Cancel(int64_t ns);
   std::optional<Sample> At(int64_t ns);
+  int64_t LastForce() const { return m_force; }
   // A displaced view must supersede any older SceneAt or orbit transform
   int64_t RejectedThrough() const { return m_rejected; }
 

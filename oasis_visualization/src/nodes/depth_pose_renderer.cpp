@@ -11,9 +11,8 @@
 #include "localization/station.hpp"
 #include "pose/pose_overlay.hpp"
 #include "render/render_stage.hpp"
-#include "ros/falcon_zupt.hpp"
+#include "ros/camera_history.hpp"
 #include "ros/guide_calibration.hpp"
-#include "ros/hallway_view.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
 #include "ros/wall_prints.hpp"
@@ -167,10 +166,7 @@ protected:
               {
                 m_deskInput.Reset(CaptureTime(msg.header.stamp));
                 m_satelliteInput.Reset(CaptureTime(msg.header.stamp));
-                m_hallwayDisplay = {};
-                m_rest = {};
-                m_shipSamples.clear();
-                m_shipFix.reset();
+                m_room.Map(msg.header.stamp);
               }
               if (m_hallway)
                 m_pendingTags = *poses;
@@ -367,21 +363,22 @@ private:
   struct LaptopInput
   {
     using History = OASIS::TRAIN::DeskHistory;
-    rclcpp::Subscription<Camera>::SharedPtr pose;
     rclcpp::Subscription<Info>::SharedPtr info;
-    History poses;
     std::deque<Info::ConstSharedPtr> calibrations;
 
     void Reset(History::Time revision = {})
     {
-      poses.Reset(revision);
+      (void)revision;
       calibrations.clear();
     }
 
-    std::pair<std::optional<History::Sample>, Info::ConstSharedPtr> At(History::Time now) const
+    std::pair<std::optional<History::Sample>, Info::ConstSharedPtr> At(
+        const OASIS::ROOM::State& row) const
     {
-      // Even an interpolated pose uses the earlier real exposure's lens
-      auto sample = poses.At(now);
+      std::optional<History::Sample> sample;
+      if (row.status != OASIS::ROOM::State::UNAVAILABLE)
+        if (auto pose = OASIS::LOCALIZATION::ReadPose(row.pose.pose))
+          sample = History::Sample{CaptureTime(row.observation), *pose};
       if (sample)
         for (const auto& cal : calibrations)
           if (CaptureTime(cal->header.stamp) == sample->source)
@@ -431,11 +428,9 @@ private:
         m_stationPrediction.reset();
         m_stationEvidence.reset();
         m_info.reset();
-        m_deskInput.pose.reset();
         m_deskInput.info.reset();
-        m_satelliteInput.pose.reset();
         m_satelliteInput.info.reset();
-        m_shipPose.reset();
+        m_roomSub.reset();
         m_rgbInfo.reset();
         m_falconInfo.reset();
         m_deskCar.reset();
@@ -443,12 +438,9 @@ private:
         m_depth.reset();
         m_color.reset();
         m_tilt.reset();
-        m_accel.reset();
-        m_zupt.reset();
         std::lock_guard lock(m_mutex);
-        m_rest = {};
         m_playback = {};
-        m_hallwayDisplay = {};
+        m_room.Clear();
         m_lastFix = {};
         m_imagesByDeadline.clear();
         m_overlays.clear();
@@ -459,8 +451,6 @@ private:
         m_calibrations.clear();
         m_deskInput.Reset(CaptureTime(m_tagRevision));
         m_satelliteInput.Reset(CaptureTime(m_tagRevision));
-        m_shipSamples.clear();
-        m_shipFix.reset();
         m_lastImage = {};
         m_rgbCalibrations.clear();
         m_falconCalibrations.clear();
@@ -490,65 +480,26 @@ private:
                                            });
         };
         m_rgbInfo = subscribe("/oasis/hallway/hd/camera_info", m_rgbCalibrations);
-        if (m_falcon)
-          m_zupt = create_subscription<Zupt>("/oasis/falcon/zupt", rclcpp::QoS(100).reliable(),
-                                             [this](const Zupt& msg)
-                                             {
-                                               std::lock_guard lock(m_mutex);
-                                               m_rest.Observe(CaptureTime(msg.header.stamp),
-                                                              OASIS::TRAIN::FalconStationary(msg));
-                                             });
-        else
+        if (!m_falcon)
           m_falconInfo = subscribe("/oasis/falcon/hd/camera_info", m_falconCalibrations);
-        auto laptop =
-            [this, &subscribe](LaptopInput& input, const char* poseTopic, const char* infoTopic)
-        {
-          input.info = subscribe(infoTopic, input.calibrations);
-          input.pose = create_subscription<Camera>(
-              poseTopic, rclcpp::SensorDataQoS(),
-              [this, &input](Camera::ConstSharedPtr pose)
-              {
-                if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
-                    !OASIS::TRAIN::ValidCovariance(
-                        cv::Matx<double, 6, 6>(pose->pose.covariance.data())))
-                  return;
-                if (auto optical = OASIS::LOCALIZATION::ReadPose(pose->pose.pose))
-                {
-                  std::lock_guard lock(m_mutex);
-                  input.poses.Add(CaptureTime(pose->header.stamp), *optical);
-                }
-              });
-        };
         if (!m_laptop)
-          laptop(m_deskInput, "/oasis/desk/pose", "/oasis/desk/hd/camera_info");
+        {
+          m_roomSub = create_subscription<OASIS::ROOM::State>(
+              "/oasis/world/cameras", rclcpp::QoS(100).reliable(),
+              [this](const OASIS::ROOM::State& row)
+              {
+                std::lock_guard lock(m_mutex);
+                if (!m_room.Add(row) && row.camera == "station")
+                  m_room.Annotate(row);
+              });
+          m_deskInput.info = subscribe("/oasis/desk/hd/camera_info", m_deskInput.calibrations);
+        }
         if (m_hallway)
-          laptop(m_satelliteInput, "/oasis/satellite/pose", "/oasis/satellite/hd/camera_info");
+          m_satelliteInput.info =
+              subscribe("/oasis/satellite/hd/camera_info", m_satelliteInput.calibrations);
       }
       if (m_hallway)
       {
-        m_accel = create_subscription<sensor_msgs::msg::Imu>(
-            "/oasis/hallway/imu", rclcpp::SensorDataQoS(),
-            [this](sensor_msgs::msg::Imu::ConstSharedPtr msg)
-            {
-              std::lock_guard lock(m_mutex);
-              m_hallwayDisplay.Add(std::move(msg));
-            });
-        m_shipPose = create_subscription<Camera>(
-            "/oasis/falcon/pose", rclcpp::SensorDataQoS(),
-            [this](Camera::ConstSharedPtr pose)
-            {
-              if (pose->header.frame_id != OASIS::TRAIN::BASE_FRAME ||
-                  !OASIS::LOCALIZATION::ReadPose(pose->pose.pose) ||
-                  !OASIS::TRAIN::ValidCovariance(
-                      cv::Matx<double, 6, 6>(pose->pose.covariance.data())))
-                return;
-              std::lock_guard lock(m_mutex);
-              if (CaptureTime(pose->header.stamp) < CaptureTime(m_tagRevision))
-                return;
-              m_shipSamples.push_front(std::move(pose));
-              if (m_shipSamples.size() > OVERLAY_HISTORY)
-                m_shipSamples.pop_back();
-            });
         m_tilt = create_subscription<Tilt>("/oasis/hallway/tilt", rclcpp::QoS(4).best_effort(),
                                            [this](Tilt::ConstSharedPtr tilt)
                                            {
@@ -587,10 +538,9 @@ private:
                 m_ranges.pop_back();
             });
       }
-      if (m_laptop || m_hallway || m_station)
+      if (m_laptop || m_station)
       {
-        const auto topic = m_hallway     ? "/oasis/hallway/optical_pose"
-                           : m_station   ? "/oasis/station/mount_pose"
+        const auto topic = m_station     ? "/oasis/station/mount_pose"
                            : m_satellite ? "/oasis/satellite/pose"
                                          : "/oasis/desk/pose";
         const auto receive = [this](bool predicted)
@@ -676,8 +626,6 @@ private:
             [this](Tags::ConstSharedPtr msg)
             {
               std::lock_guard lock(m_mutex);
-              if (m_hallway)
-                m_hallwayDisplay.Add(msg);
               if (msg->header.frame_id.empty() ||
                   (!m_hallway && !m_falcon && !m_laptop && msg->detections.empty()))
                 return;
@@ -887,70 +835,22 @@ private:
     return response;
   }
 
-  // The reply is authoritative, including a negative result. A timeout
-  // cannot renew the last positive result. Never borrow a previous car.
-  Query::Response::SharedPtr HallwayScene(const std_msgs::msg::Header& exposure)
+  // Only use MP's relayed camera state on a timeout. A negative reply
+  // takes precedence. The fallback contains no train or moving objects.
+  Query::Response::SharedPtr RoomScene(const std_msgs::msg::Header& exposure)
   {
-    bool timedOut = false;
-    auto scene = SampleScene(exposure, &timedOut);
-    if (!timedOut)
+    if (auto scene = SampleScene(exposure))
     {
       std::lock_guard lock(m_mutex);
-      m_shipFix.reset();
-      if (scene && scene->falcon_valid &&
-          scene->falcon_observation.frame_id == OASIS::TRAIN::BASE_FRAME &&
-          OASIS::LOCALIZATION::ReadPose(scene->falcon.pose))
-      {
-        const auto observed = CaptureTime(scene->falcon_observation.stamp);
-        const auto age = CaptureTime(exposure.stamp) - observed;
-        if (observed >= CaptureTime(m_tagRevision) && age >= 0ms &&
-            age <= OASIS::TRAIN::FALCON_TAG_AGE)
-          m_shipFix = observed;
-      }
-      if (scene)
-        return scene;
+      m_room.Denied(*scene);
+      return scene;
     }
-    return LocalHallwayScene(exposure, timedOut);
-  }
-
-  // A scene timeout need not remove the desks during the live pause.
-  // Use the tracker's local input at this exposure, never a cached car.
-  Query::Response::SharedPtr LocalHallwayScene(const std_msgs::msg::Header& exposure, bool timedOut)
-  {
-    if (exposure.frame_id != "kinect2_rgb_optical_frame")
-      return {};
-    auto world = exposure;
-    world.frame_id = OASIS::TRAIN::BASE_FRAME;
-    Camera::ConstSharedPtr camera, ship;
-    {
-      std::lock_guard lock(m_mutex);
-      camera = Closest(m_cameras, world, MAX_HALLWAY_POSE_AGE, 0ms);
-      // Require both recent SceneAt support and a causal optical sample
-      // inside two 15 Hz intervals. Never extrapolate or renew a fix.
-      if (timedOut && m_shipFix &&
-          CaptureTime(world.stamp) - *m_shipFix <= OASIS::TRAIN::FALCON_TAG_AGE)
-      {
-        ship = Closest(m_shipSamples, world, 135ms, 0ms);
-        if (ship && CaptureTime(ship->header.stamp) < *m_shipFix)
-          ship.reset();
-      }
-    }
+    std::lock_guard lock(m_mutex);
     auto scene = std::make_shared<Query::Response>();
-    scene->header = world;
-    if (camera && OASIS::LOCALIZATION::ReadPose(camera->pose.pose) &&
-        OASIS::TRAIN::ValidCovariance(cv::Matx<double, 6, 6>(camera->pose.covariance.data())))
-    {
-      scene->hallway_observation = camera->header;
-      scene->hallway = camera->pose;
-      scene->hallway_valid = true;
-    }
-    if (ship)
-    {
-      scene->falcon_observation = ship->header;
-      scene->falcon = ship->pose;
-      scene->falcon_valid = true;
-    }
-    return scene->hallway_valid || scene->falcon_valid ? scene : nullptr;
+    scene->header = exposure;
+    scene->header.frame_id = OASIS::TRAIN::BASE_FRAME;
+    m_room.Apply(*scene);
+    return scene;
   }
 
   void DrawLaptop(cv::Mat& pixels,
@@ -1060,7 +960,6 @@ private:
       std::shared_ptr<const Overlay> overlay;
       Tags::ConstSharedPtr tags;
       Camera::ConstSharedPtr camera, candidate;
-      std::optional<OASIS::TRAIN::StationaryInterval::Window> rest;
       bool measuredMount = false;
       std::string stationTrace;
       Info::ConstSharedPtr info, rgbInfo, falconInfo, lidInfo, satelliteInfo;
@@ -1134,10 +1033,6 @@ private:
         }
         desks = m_deskPoses;
         overlay = DisplayPose(image->header);
-        if (m_falcon)
-          rest = m_rest.At(CaptureTime(image->header.stamp));
-        // Falcon can verify a projection with a late observation, but
-        // never use a future detection or skip over an explicit miss.
         if (m_laptop || m_station)
         {
           // Either camera can move between consecutive exposures
@@ -1151,7 +1046,7 @@ private:
           camera = Closest(m_cameras, world, 0ms, 0ms);
         }
         else
-          tags = m_falcon ? Closest(m_detections, image->header, OASIS::TRAIN::FALCON_TAG_AGE, 0ms)
+          tags = m_falcon    ? Closest(m_detections, image->header, 0ms, 0ms)
                  : m_hallway ? Closest(m_detections, image->header, MAX_TAG_AGE, 0ms)
                              : Closest(m_detections, image->header, MAX_TAG_AGE);
         if (m_station)
@@ -1197,20 +1092,20 @@ private:
           exposure.frame_id = "kinect2_rgb_optical_frame";
           rgbInfo = Closest(m_rgbCalibrations, exposure, MAX_HALLWAY_POSE_AGE, 0ms);
           exposure.frame_id = "camera_link";
-          falconInfo = Closest(m_falconCalibrations, exposure, OASIS::TRAIN::FALCON_TAG_AGE, 0ms);
+          falconInfo = Closest(m_falconCalibrations, exposure, 750ms, 0ms);
           const auto now = CaptureTime(image->header.stamp);
           // Reset after a new clock epoch, tolerating ordinary reordering
-          if (now + OASIS::TRAIN::FALCON_TAG_AGE < m_lastImage)
+          if (now + 750ms < m_lastImage)
           {
             m_deskInput.Reset();
             m_satelliteInput.Reset();
-            m_shipSamples.clear();
-            m_shipFix.reset();
+            m_room.Clear();
           }
           m_lastImage = now;
-          std::tie(lidPose, lidInfo) = m_deskInput.At(now);
+          std::tie(lidPose, lidInfo) = m_deskInput.At(m_room.At("desk", now.count()));
           if (m_hallway)
-            std::tie(satellitePose, satelliteInfo) = m_satelliteInput.At(now);
+            std::tie(satellitePose, satelliteInfo) =
+                m_satelliteInput.At(m_room.At("satellite", now.count()));
         }
         if (m_hallway)
         {
@@ -1383,10 +1278,7 @@ private:
         {
           if (mappedTags)
             m_scene->SetHallwayTags(*mappedTags);
-          auto scene = m_hallway ? HallwayScene(image->header) : SampleScene(image->header);
-          // A stationary window also gives Draw the exact exposure time
-          if (m_falcon && !scene && !rest && tags && tags->header.stamp != image->header.stamp)
-            tags.reset();
+          auto scene = RoomScene(image->header);
           std::vector<cv::Point2f> points;
           if (board)
             points = OASIS::LOCALIZATION::StationPixels(*board);
@@ -1422,7 +1314,7 @@ private:
               display.bgr = cv::Mat(screen->height, screen->width, CV_8UC3,
                                     const_cast<uint8_t*>(screen->data.data()), screen->step);
             }
-            if (m_hallwayDisplay.Apply(m_scene->Survey(), image->header, m_cameras, scene))
+            if (!scene || !scene->hallway_valid)
             {
               m_playback.Live(now);
               m_lastFix = {};
@@ -1444,7 +1336,7 @@ private:
                         orbitSeconds,
                         overlay && m_hallway ? std::span<const OASIS::POSE::Person>(overlay->people)
                                              : std::span<const OASIS::POSE::Person>{},
-                        display, downward, focus, m_hallway ? &finish : nullptr, rest);
+                        display, downward, focus, m_hallway ? &finish : nullptr);
           if (m_hallway)
           {
             // Keep the borrowed depth, TV and people buffers attached to
@@ -1538,8 +1430,8 @@ private:
   std::optional<ConePipeline> m_cones;
   rclcpp::Service<Trigger>::SharedPtr m_turn;
   OASIS::TRAIN::OrbitPlayback m_playback;
-  OASIS::TRAIN::HallwayDisplay m_hallwayDisplay;
-  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr m_accel;
+  OASIS::ROOM::History m_room;
+  rclcpp::Subscription<OASIS::ROOM::State>::SharedPtr m_roomSub;
   Clock::time_point m_lastFix{};
   rclcpp::Client<Query>::SharedPtr m_query;
   rclcpp::Subscription<OASIS::LOCALIZATION::DeskMap>::SharedPtr m_desks;
@@ -1556,12 +1448,6 @@ private:
   OASIS::TRAIN::DeskProjection m_deskProjection;
   rclcpp::Subscription<Camera>::SharedPtr m_camera, m_stationPrediction;
   rclcpp::Subscription<Info>::SharedPtr m_info, m_rgbInfo, m_falconInfo;
-  using Zupt = geometry_msgs::msg::TwistWithCovarianceStamped;
-  rclcpp::Subscription<Zupt>::SharedPtr m_zupt;
-  OASIS::TRAIN::StationaryInterval m_rest;
-  rclcpp::Subscription<Camera>::SharedPtr m_shipPose;
-  std::optional<std::chrono::nanoseconds> m_shipFix;
-  std::deque<Camera::ConstSharedPtr> m_shipSamples;
   LaptopInput m_deskInput, m_satelliteInput;
   std::chrono::nanoseconds m_lastImage{};
   std::deque<Info::ConstSharedPtr> m_rgbCalibrations, m_falconCalibrations;

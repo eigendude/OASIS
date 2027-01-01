@@ -19,6 +19,19 @@
 
 namespace OASIS::LOCALIZATION
 {
+// Projection deadlines in ROS ns. A negative packet always closes the
+// interval first. Only independent measurements can cover transport lag.
+// Use the established 750 ms laptop display limit and Falcon's 250 ms
+// fixed-mount prediction horizon. Two 15 Hz frames bound other updates.
+inline int64_t ProjectionCoverage(const std::string& camera, bool measured)
+{
+  if (measured && (camera == "desk" || camera == "satellite"))
+    return 750'000'000;
+  if (measured && camera == "falcon")
+    return 250'000'000;
+  return 135'000'000;
+}
+
 // A snapshot of the camera evidence available for a particular exposure.
 // Only exact observations have independent visual support at exposure.
 struct ExposureEstimate

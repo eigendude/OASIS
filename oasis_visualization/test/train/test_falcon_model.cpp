@@ -548,7 +548,7 @@ TEST(FalconModel, LiveAndOrbitUseOnlyThisExposuresValidPose)
     EXPECT_GT(cv::norm(valid, base, cv::NORM_L1), 50000.);
     EXPECT_EQ(original, reply.falcon);
     --reply.falcon_observation.stamp.nanosec;
-    EXPECT_EQ(cv::norm(draw(), base, cv::NORM_INF), 0);
+    EXPECT_EQ(cv::norm(draw(), valid, cv::NORM_INF), 0);
     reply.falcon_observation.stamp.sec = 10;
     EXPECT_EQ(cv::norm(draw(), base, cv::NORM_INF), 0);
     reply.falcon_observation = reply.header;

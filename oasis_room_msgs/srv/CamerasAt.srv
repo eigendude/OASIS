@@ -1,0 +1,17 @@
+################################################################################
+#
+#  Copyright (C) 2026 Garrett Brown
+#  This file is part of OASIS - https://github.com/eigendude/OASIS
+#
+#  SPDX-License-Identifier: Apache-2.0
+#  See DOCS/LICENSING.md for more information.
+#
+################################################################################
+
+# Query all camera registrations at a sensor exposure on the shared ROS clock
+builtin_interfaces/Time exposure
+---
+# Header stamp is the query time. Every camera appears, even when unavailable.
+std_msgs/Header header
+builtin_interfaces/Time map_revision
+oasis_room_msgs/CameraState[5] cameras

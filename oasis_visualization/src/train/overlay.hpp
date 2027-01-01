@@ -15,7 +15,6 @@
 #include "rails.hpp"
 #include "registration.hpp"
 #include "ros/landmarks.hpp"
-#include "stationary_interval.hpp"
 
 #include <array>
 #include <chrono>
@@ -27,9 +26,6 @@
 
 namespace OASIS::TRAIN
 {
-// Same exposure horizon as the train tracker's camera history lookup
-inline constexpr std::chrono::milliseconds FALCON_TAG_AGE{750};
-
 // Display only. Validate the rails and car against this exposure's
 // whole prints. Never retain a car or feed a held camera to the tracker.
 // Supply native pixel centres in scene order and the independently
@@ -110,8 +106,7 @@ public:
             const Display& display = {},
             std::optional<double> downward = {},
             const std::optional<OrbitFocus>& focus = {},
-            Finish* deferred = nullptr,
-            const std::optional<StationaryInterval::Window>& rest = {});
+            Finish* deferred = nullptr);
   const Scene& Survey() const { return m_scene; }
   const std::optional<HudView>& Projection() const { return m_projection; }
   bool Orbiting() const { return bool(m_orbit); }
@@ -144,12 +139,6 @@ private:
             HudDepth* capture = nullptr,
             bool orbit = false,
             cv::Mat* stationMask = nullptr);
-  // Last optical-from-T0 transform supported by the survey
-  std::optional<cv::Affine3d> m_falcon;
-  // Source time of the last agreeing pair for that exact transform
-  std::optional<std::chrono::nanoseconds> m_verifiedAt;
-  // Source time of the SceneAt camera observation, never the RPC time
-  std::optional<std::chrono::nanoseconds> m_observedAt;
   std::optional<HudView> m_projection;
   std::vector<CONES::Fix> m_cones;
   Scene m_scene;

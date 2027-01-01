@@ -10,8 +10,11 @@
 #include "localization/region.hpp"
 #include "localization/station.hpp"
 #include "localization/tilt.hpp"
+#include "ros/falcon_zupt.hpp"
 #include "ros/landmarks.hpp"
 #include "ros/station_grid.hpp"
+#include "train/falcon_view.hpp"
+#include "train/hallway_view.hpp"
 #include "train/references.hpp"
 #include "train/tv.hpp"
 
@@ -27,6 +30,7 @@
 #include <message_filters/subscriber.hpp>
 #include <message_filters/time_synchronizer.hpp>
 #include <oasis_msgs/msg/camera_tilt.hpp>
+#include <oasis_room_msgs/msg/camera_state.hpp>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -70,6 +74,9 @@ public:
     if (!m_hallway && !m_laptop && camera != "falcon" && camera != "station")
       throw std::invalid_argument("Unknown camera survey");
     const auto prefix = "/oasis/" + camera + "/";
+    m_localization = create_publisher<State>(prefix + "localization", 10);
+    m_mapped.hallwayTags = m_scene.hallwayTags.clone();
+    m_mapped.opticalTags = m_scene.opticalTags.clone();
     m_pose = create_publisher<Stamped>(prefix + "pose", 5);
     m_twist = create_publisher<Twist>(prefix + "twist", 5);
     m_body = create_publisher<Twist>(prefix + "optical_twist", 5);
@@ -106,8 +113,18 @@ public:
       if (m_hallway)
         m_accel = create_subscription<Imu>(
             prefix + "imu", rclcpp::SensorDataQoS(),
-            [this](const Imu& msg)
+            [this](Imu::ConstSharedPtr sample)
             {
+              const auto& msg = *sample;
+              // Preserve every intervening sample until the optical callback
+              if (m_forces.size() >= 32 ||
+                  (!m_forces.empty() &&
+                   rclcpp::Time(msg.header.stamp) <= rclcpp::Time(m_forces.back()->header.stamp)))
+              {
+                m_forces.clear();
+                m_kinect = {};
+              }
+              m_forces.push_back(sample);
               if (msg.header.frame_id != "kinect2_rgb_optical_frame")
                 return;
               const auto& a = msg.linear_acceleration;
@@ -115,6 +132,14 @@ public:
                             cv::Matx33d(msg.linear_acceleration_covariance.data()));
             });
       else if (!m_laptop)
+      {
+        m_zupt = create_subscription<Twist>(
+            prefix + "zupt", rclcpp::QoS(100).reliable(),
+            [this](const Twist& msg)
+            {
+              m_rest.Observe(std::chrono::nanoseconds(rclcpp::Time(msg.header.stamp).nanoseconds()),
+                             OASIS::TRAIN::FalconStationary(msg));
+            });
         m_down = create_subscription<Gravity>(
             prefix + "gravity", rclcpp::SensorDataQoS(),
             [this](const Gravity& msg)
@@ -138,6 +163,7 @@ public:
                             axes * cv::Vec3d(a.x, a.y, a.z), axes * cov * axes.t(),
                             {offset, cameraSigma * cameraSigma + gravitySigma * gravitySigma});
             });
+      }
       m_mapSub = create_subscription<Map>("/oasis/world/apriltags", MapQuality(),
                                           [this](Map::ConstSharedPtr msg)
                                           {
@@ -184,12 +210,24 @@ private:
     if (!m_origin || m_origin->header != map || map.frame_id != OASIS::TRAIN::BASE_FRAME)
       return false;
     const int64_t t = rclcpp::Time(exposure.stamp).nanoseconds();
+    const auto current = now().nanoseconds();
+    if (current < m_clock)
+    {
+      m_last = 0;
+      m_revision = builtin_interfaces::msg::Time{};
+      m_forces.clear();
+      m_rest = {};
+      m_gravity = {};
+    }
+    m_clock = current;
     if (t <= m_last || t < rclcpp::Time(map.stamp).nanoseconds())
       return false;
     m_last = t;
     if (map.stamp != m_revision)
     {
       m_velocity = {};
+      m_kinect = {};
+      m_ship = {};
       m_cameraMount = {};
       if (m_station)
         m_station.emplace(m_scene);
@@ -308,6 +346,81 @@ private:
     m_regions->publish(msg);
   }
 
+  // One state per accepted exposure, including explicit loss. Independent
+  // observations on /pose and the train registration gate remain separate.
+  void StateAt(uint8_t status = State::UNAVAILABLE,
+               const std::optional<Estimate>& camera = {},
+               int64_t source = 0,
+               int64_t inertial = 0)
+  {
+    State msg;
+    msg.camera = m_id;
+    msg.header.frame_id = OASIS::TRAIN::BASE_FRAME;
+    msg.header.stamp = rclcpp::Time(m_last);
+    msg.generation = rclcpp::Time(m_generation);
+    msg.map_revision = m_revision;
+    msg.published = now();
+    // Never restart the optical deadline on a prediction or outlive the IMU
+    const auto coverage = ProjectionCoverage(m_id, status == State::MEASURED);
+    int64_t until = (status == State::PREDICTED ? source : m_last) + coverage;
+    if (inertial)
+      until = std::min(until, inertial + (m_hallway ? 200'000'000 : coverage));
+    if (camera && source >= m_generation && source <= m_last && until >= m_last)
+    {
+      msg.status = status;
+      msg.pose = Message(*camera);
+      msg.observation = rclcpp::Time(source);
+      msg.inertial = rclcpp::Time(inertial);
+      msg.valid_until = rclcpp::Time(until);
+    }
+    m_localization->publish(msg);
+  }
+
+  void View(const Header& exposure,
+            const OASIS::TRAIN::Corners& corners,
+            bool conflict,
+            const std::optional<Estimate>& fit = {})
+  {
+    const auto measured = fit ? std::optional{Read(Registered(exposure, *fit).pose)} : std::nullopt;
+    if (m_laptop)
+      return StateAt(State::MEASURED, measured, m_last);
+    if (conflict)
+    {
+      m_ship = {};
+      m_kinect = {};
+      return StateAt();
+    }
+    if (m_hallway)
+    {
+      while (!m_forces.empty())
+      {
+        const auto& msg = *m_forces.front();
+        const auto t = rclcpp::Time(msg.header.stamp).nanoseconds();
+        if (t > m_last)
+          break;
+        const auto& a = msg.linear_acceleration;
+        m_kinect.Force(t, {a.x, a.y, a.z},
+                       msg.header.frame_id == "kinect2_rgb_optical_frame"
+                           ? cv::Matx33d(msg.linear_acceleration_covariance.data())
+                           : cv::Matx33d{});
+        m_forces.pop_front();
+      }
+      m_kinect.Observe(m_mapped, m_last, corners, measured);
+      if (const auto view = m_kinect.At(m_last))
+      {
+        if (view->source == m_last)
+          return StateAt(State::MEASURED, view->camera, m_last);
+        return StateAt(view->stationary ? State::STATIONARY : State::PREDICTED, view->camera,
+                       view->source, view->stationary ? m_kinect.LastForce() : 0);
+      }
+    }
+    else if (const auto view = m_ship.Observe(m_mapped, m_last, corners, measured,
+                                              m_rest.At(std::chrono::nanoseconds(m_last))))
+      return StateAt(view->inertial ? State::STATIONARY : State::MEASURED, view->camera,
+                     view->source, view->inertial);
+    StateAt();
+  }
+
   void Detect(const Detections& detections, const Info* info = nullptr)
   {
     if (!m_map ||
@@ -318,6 +431,8 @@ private:
       return;
     try
     {
+      OASIS::TRAIN::Corners pixels(m_scene.prints.size());
+      auto& mapped = m_hallway ? m_mapped.hallwayTags : m_mapped.opticalTags;
       std::vector<Print> prints;
       std::vector<std::string> keys;
       const OASIS::TRAIN::References refs(m_scene, detections.detections);
@@ -361,9 +476,19 @@ private:
         }
         if (p.uv.size() == 4)
         {
+          OASIS::TRAIN::Quad quad;
+          for (size_t i = 0; i < 4; ++i)
+          {
+            quad[i] = p.uv[i];
+            const cv::Vec3d xyz(p.xyz[i]);
+            std::copy_n(xyz.val, 3, mapped.ptr<double>(4 * *slot + i));
+          }
+          pixels[*slot] = quad;
           keys.push_back(it->family + "/" + std::to_string(it->id));
           prints.push_back(std::move(p));
         }
+        else
+          rejected = true;
       }
       // Keep the native laptop pixel grid. Remove distortion only
       // at observed corners and keep the corresponding focal lengths.
@@ -371,6 +496,8 @@ private:
       // K alone cannot identify a native lens calibration
       if (k != m_k || (info && info->d != m_distortion))
       {
+        m_kinect = {};
+        m_ship = {};
         m_cameraMount = {};
         m_velocity = {};
         m_generation = m_last;
@@ -383,6 +510,7 @@ private:
           cv::undistortPoints(print.uv, print.uv, k, info->d, cv::noArray(), k);
       // Keep the existing 3 px pinhole gate and 5 px full Falcon gate
       const double limit = m_hallway || m_laptop ? 3. : 5.;
+      m_mapped.falconK = k;
       const auto sample = m_gravity.At(m_last);
       const auto gravity = sample ? std::optional{sample->angle} : std::nullopt;
       // Visible faces need not be on the same surface. Test the camera
@@ -396,6 +524,7 @@ private:
                                   : std::nullopt;
       if (!camera)
       {
+        View(detections.header, pixels, rejected && prints.size() < 2);
         PublishStatus(prediction, keys, prediction.has_value(),
                       m_cameraMount.Report().ambiguous || rejected);
         if (prediction)
@@ -407,6 +536,7 @@ private:
       {
         // Do not differentiate a conditional hold or publish it as
         // an independent exposure.
+        View(detections.header, pixels, rejected);
         PublishStatus(camera, keys, false, false);
         m_prediction->publish(Registered(detections.header, *camera));
         return;
@@ -437,11 +567,15 @@ private:
         }
         m_tilt->publish(msg);
       }
+      View(detections.header, pixels, rejected && prints.size() < 2, camera);
       Publish(detections.header, *camera);
       PublishStatus(camera, keys, false, false);
     }
     catch (const cv::Exception& e)
     {
+      m_ship = {};
+      m_kinect = {};
+      StateAt();
       PublishStatus({}, {}, false, false);
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Tag solve skipped: %s", e.what());
     }
@@ -523,6 +657,7 @@ private:
       if (!fit && (grid.found || !grid.valid))
       {
         m_station->Interrupt();
+        StateAt();
         Evidence(entry, "rejected", 0);
         return;
       }
@@ -555,7 +690,9 @@ private:
         m_alignment->publish(diagnostics);
       }
       if (!mount)
-        return;
+        return StateAt();
+      StateAt(fit ? State::MOUNT : State::PREDICTED, Read(Registered(msg.header, *mount).pose),
+              m_station->Observed());
       if (!fit)
       {
         m_prediction->publish(Registered(msg.header, *mount));
@@ -584,6 +721,7 @@ private:
     }
     catch (const cv::Exception& e)
     {
+      StateAt();
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Grid solve skipped: %s", e.what());
     }
   }
@@ -630,7 +768,16 @@ private:
     m_forward->publish(speed);
   }
 
+  using State = oasis_room_msgs::msg::CameraState;
+  rclcpp::Publisher<State>::SharedPtr m_localization;
+  int64_t m_clock{};
+  rclcpp::Subscription<Twist>::SharedPtr m_zupt;
+  std::deque<Imu::ConstSharedPtr> m_forces;
+  OASIS::TRAIN::StationaryInterval m_rest;
+  OASIS::TRAIN::FalconView m_ship;
+  OASIS::TRAIN::HallwayView m_kinect;
   const Scene m_scene{SurveyPath()};
+  Scene m_mapped{m_scene};
   const Query::Response m_nominal = StaticScene(m_scene);
   cv::Size m_grid{1920, 1080};
   bool m_hallway = false, m_laptop = false;

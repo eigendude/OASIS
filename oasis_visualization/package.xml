@@ -22,6 +22,7 @@
   <build_depend>pkg-config</build_depend>
   <exec_depend>ffmpeg_image_transport</exec_depend>
   <depend>oasis_msgs</depend>
+  <depend>oasis_room_msgs</depend>
   <depend condition="$OASIS_MANAGED_DEPS != 'ON'">libopencv-dev</depend>
   <depend>openssl</depend>
   <depend>nlohmann-json-dev</depend>

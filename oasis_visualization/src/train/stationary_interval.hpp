@@ -27,6 +27,8 @@ public:
     Ns since;
     // Image time covered by this run, sensor ns
     Ns exposure;
+    // Latest causal IMU sample in this run, sensor ns
+    Ns last;
   };
 
   void Observe(Ns stamp, bool stationary)
@@ -57,7 +59,7 @@ public:
         continue;
       if (!it->since || exposure - it->stamp > MAX_GAP)
         break;
-      return Window{*it->since, exposure};
+      return Window{*it->since, exposure, it->stamp};
     }
     return {};
   }

@@ -6,7 +6,7 @@
  *  See the file LICENSE.txt for more information.
  */
 
-#include "ros/hallway_view.hpp"
+#include "train/hallway_view.hpp"
 #include "train/orbit_playback.hpp"
 #include "train/overlay.hpp"
 
@@ -227,69 +227,13 @@ TEST_F(HallwayViewTest, InvalidSingleCancelsAndTvNeverInitializes)
   EXPECT_FALSE(view.At(310 * MS));
 }
 
-TEST_F(HallwayViewTest, StaleSceneAndOrbitCannotHideMotion)
+TEST_F(HallwayViewTest, MissingSolveCannotReinitializeFromPixels)
 {
-  HallwayDisplay display;
-  OrbitPlayback playback;
-  const OrbitPlayback::Time now{};
-  playback.SetHudOpen(true);
-  playback.Start(now);
-  using Tags = apriltag_msgs::msg::AprilTagDetectionArray;
-  using Imu = sensor_msgs::msg::Imu;
-  const auto header = [](int ms)
-  {
-    std_msgs::msg::Header h;
-    h.frame_id = "kinect2_rgb_optical_frame";
-    h.stamp = rclcpp::Time(ms * MS);
-    return h;
-  };
-  auto force = [&](int ms, double x)
-  {
-    auto imu = std::make_shared<Imu>();
-    imu->header = header(ms);
-    imu->linear_acceleration.x = x;
-    imu->linear_acceleration.y = -9.8;
-    imu->linear_acceleration_covariance[0] = imu->linear_acceleration_covariance[4] =
-        imu->linear_acceleration_covariance[8] = 1.;
-    display.Add(imu);
-  };
-  const auto moved = cv::Affine3d(cv::Vec3d(.01, -.02, 0), cv::Vec3d()) * home;
-  const auto tag = [&](int ms, const cv::Affine3d& pose)
-  {
-    auto msg = std::make_shared<Tags>();
-    msg->header = header(ms);
-    auto& d = msg->detections.emplace_back();
-    d.family = "tag36h11";
-    d.id = 5;
-    const auto corners = See(pose, {5});
-    for (size_t j = 0; j < 4; ++j)
-    {
-      const auto p = (*corners[5])[j];
-      d.corners[j].x = p.x + .5;
-      d.corners[j].y = p.y + .5;
-    }
-    display.Add(msg);
-  };
-  force(100, 0);
-  force(200, 0);
-
-  tag(277, moved);
-  auto reply = std::make_shared<Query::Response>();
-  reply->hallway_valid = true;
-  reply->hallway_observation = header(205);
-  reply->hallway = OASIS::LOCALIZATION::Message(camera);
-  EXPECT_FALSE(display.Apply(scene, header(276), {}, reply));
-  EXPECT_LT(cv::norm(Transform(reply->hallway).matrix - camera.pose.matrix), 1e-4);
-  ASSERT_TRUE(display.Apply(scene, header(277), {}, reply));
-  playback.Live(now);
-  EXPECT_FALSE(playback.Update(now, true));
-  EXPECT_FALSE(reply->hallway_valid);
-  // The intermediate bump must survive even when the next sample is quiet
-  force(300, .6);
-  force(400, 0);
-  ASSERT_TRUE(display.Apply(scene, header(400), {}, reply));
-  EXPECT_FALSE(reply->hallway_valid);
-  EXPECT_FALSE(reply->boxcar_valid);
-  EXPECT_EQ(playback.Update(now + 3s, true), 0.);
+  Acquire();
+  view.Observe(scene, 277 * MS, See(home, {5, 9}), {});
+  EXPECT_FALSE(view.At(277 * MS));
+  view.Observe(scene, 344 * MS, See(home, {5, 9}), camera);
+  ASSERT_TRUE(view.At(344 * MS));
+  EXPECT_EQ(view.At(344 * MS)->source, 344 * MS);
 }
 } // namespace

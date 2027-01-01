@@ -11,6 +11,7 @@
 #include "native_shadow.hpp"
 #endif
 #include "optical_input.hpp"
+#include "ros/room_cameras.hpp"
 #include "train/live_motion.hpp"
 #include "train/optical_trace.hpp"
 #include "train/satellite.hpp"
@@ -331,33 +332,30 @@ private:
 
   rclcpp::Service<Query>::SharedPtr SceneService(const char* name, bool historical)
   {
-    return create_service<Query>(
-        name,
-        [this, historical](const std::shared_ptr<Query::Request> request,
-                           std::shared_ptr<Query::Response> reply)
-        {
-          CheckClock(now().nanoseconds());
-          *reply = m_map;
-          reply->header.stamp = request->exposure.stamp;
-          const rclcpp::Time stamp(reply->header.stamp);
-          if (historical)
-          {
-            const auto it = m_snapshots.find(stamp.nanoseconds());
-            if (it != m_snapshots.end())
-              SetCar(*reply, m_scene, it->second);
-          }
-          else if (auto estimate = m_filter.At(stamp.nanoseconds()))
-          {
-            // Only modify the requested scene copy. The primary observation,
-            // causal track and saved lagged estimates remain independent.
-            m_satellite.Apply(m_filter, m_scene.Length(), stamp.nanoseconds(), *estimate);
-            SetCar(*reply, m_scene, *estimate);
-          }
-          reply->falcon_valid =
-              CameraAt(m_cameras, stamp.seconds(), reply->falcon, reply->falcon_observation);
-          reply->hallway_valid = CameraAt(m_hallwayHistory, stamp.seconds(), reply->hallway,
-                                          reply->hallway_observation);
-        });
+    return create_service<Query>(name,
+                                 [this, historical](const std::shared_ptr<Query::Request> request,
+                                                    std::shared_ptr<Query::Response> reply)
+                                 {
+                                   CheckClock(now().nanoseconds());
+                                   *reply = m_map;
+                                   reply->header.stamp = request->exposure.stamp;
+                                   const rclcpp::Time stamp(reply->header.stamp);
+                                   if (historical)
+                                   {
+                                     const auto it = m_snapshots.find(stamp.nanoseconds());
+                                     if (it != m_snapshots.end())
+                                       SetCar(*reply, m_scene, it->second);
+                                   }
+                                   else if (auto estimate = m_filter.At(stamp.nanoseconds()))
+                                   {
+                                     // Only modify the requested scene copy. The primary observation,
+                                     // causal track and saved lagged estimates remain independent.
+                                     m_satellite.Apply(m_filter, m_scene.Length(),
+                                                       stamp.nanoseconds(), *estimate);
+                                     SetCar(*reply, m_scene, *estimate);
+                                   }
+                                   m_room.Apply(*reply);
+                                 });
   }
 
   // Send the causal T0 pose while the Desk image is still buffered.
@@ -424,46 +422,6 @@ private:
       history.pop_front();
   }
 
-  bool CameraAt(const History& history,
-                double t,
-                Pose& pose,
-                std_msgs::msg::Header& observation) const
-  {
-    // Interpolate a bracketed mobile camera on SO(3). Outside a bracket
-    // retain its last pose briefly with increasing uncertainty.
-    auto next = std::upper_bound(history.begin(), history.end(), t, [](double a, const auto& b)
-                                 { return a < rclcpp::Time(b->header.stamp).seconds(); });
-    if (next == history.begin())
-      return false;
-    const auto& a = **std::prev(next);
-    const double dt = t - rclcpp::Time(a.header.stamp).seconds();
-    if (dt > .75)
-      return false;
-    observation = a.header;
-    pose = a.pose;
-    double age = dt;
-    if (dt > 0 && next != history.end())
-    {
-      const auto& b = **next;
-      const double gap =
-          rclcpp::Time(b.header.stamp).seconds() - rclcpp::Time(a.header.stamp).seconds();
-      if (gap > 0 && gap < .3)
-      {
-        const double u = dt / gap;
-        const auto from = Transform(a.pose);
-        const auto to = Transform(b.pose);
-        const auto omega = cv::Affine3d(from.rotation().t() * to.rotation()).rvec();
-        const cv::Affine3d result(from.rotation() * cv::Affine3d(omega * u).rotation(),
-                                  from.translation() * (1 - u) + to.translation() * u);
-        pose.pose = Distribution(result, cv::Matx33d::zeros(), 0).pose;
-        age = std::min(dt, gap - dt);
-      }
-    }
-    for (size_t i = 0; i < 6; ++i)
-      pose.covariance[7 * i] += std::pow(age * (i < 3 ? .20 : .35), 2);
-    return true;
-  }
-
   void Trace(const std::string& text)
   {
     std_msgs::msg::String row;
@@ -514,6 +472,7 @@ private:
       m_published = 0;
       if (m_trace->get_subscription_count())
         Trace("clock-reset");
+      m_room.Reset();
       m_cameras.clear();
       m_hallwayHistory.clear();
       for (auto& input : m_inputs)
@@ -841,6 +800,7 @@ private:
   rclcpp::TimerBase::SharedPtr m_collect;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr m_diagnostics, m_status;
   rclcpp::Publisher<Estimate>::SharedPtr m_observations;
+  OASIS::ROOM::RoomCameras m_room{*this};
   History m_cameras, m_hallwayHistory;
   rclcpp::Subscription<Camera>::SharedPtr m_camera, m_hallway, m_station, m_desk;
   rclcpp::Service<Query>::SharedPtr m_service, m_historical;

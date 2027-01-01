@@ -97,27 +97,53 @@ std::shared_ptr<Strip> Corridor(const Json& wire)
   }
   return strip;
 }
+Json Parse(std::string_view bytes)
+{
+  Require(!bytes.empty() && bytes.size() <= 65536);
+  std::vector<std::set<std::string>> keys;
+  return Json::parse(bytes,
+                     [&](int depth, Json::parse_event_t kind, Json& value)
+                     {
+                       Require(depth <= 16);
+                       if (kind == Json::parse_event_t::object_start)
+                         keys.emplace_back();
+                       if (kind == Json::parse_event_t::key)
+                         Require(keys.back().insert(value.get<std::string>()).second);
+                       if (kind == Json::parse_event_t::object_end)
+                         keys.pop_back();
+                       return true;
+                     });
+}
 } // namespace
+
+StationGridCheck ReadStationGrid(std::string_view bytes, int64_t receipt)
+{
+  const auto j = Parse(bytes);
+  Require(j.at("schema") == "oasis.station.optical/1" && j.at("camera") == "station" &&
+          j.at("source") == "native" && Integer(j.at("revision")) == 1 && j.at("parent").is_null());
+  Digest(j.at("calibration"));
+  Id(j.at("detector"));
+  Time(j.at("generation"));
+  Time(j.at("sensor_ns"));
+  Integer(j.at("sequence"));
+  const auto t = Time(j.at("exposure_ns")), done = Time(j.at("done_ns"));
+  Require(t <= done && done <= receipt && receipt - t <= 3'000'000'000LL);
+  const auto median = Number(j.at("grid_median_px")), worst = Number(j.at("grid_max_px"));
+  const auto contrast = Number(j.at("grid_contrast"));
+  Require(median >= 0 && worst >= median);
+  // Station native panel.cpp limits in pixels and 8-bit intensity
+  const bool aligned = median <= .8 && worst <= 2 && contrast >= 20;
+  Require((Id(j.at("status")) == "grid") != aligned);
+  return {t, aligned};
+}
 
 NativeContact ReadContact(std::string_view bytes,
                           uint8_t mask,
                           const std::string& writer,
                           int64_t receipt)
 {
-  Require(!bytes.empty() && bytes.size() <= 65536 && !writer.empty() && receipt > 0);
-  std::vector<std::set<std::string>> keys;
-  const Json j = Json::parse(bytes,
-                             [&](int depth, Json::parse_event_t kind, Json& value)
-                             {
-                               Require(depth <= 16);
-                               if (kind == Json::parse_event_t::object_start)
-                                 keys.emplace_back();
-                               if (kind == Json::parse_event_t::key)
-                                 Require(keys.back().insert(value.get<std::string>()).second);
-                               if (kind == Json::parse_event_t::object_end)
-                                 keys.pop_back();
-                               return true;
-                             });
+  Require(!writer.empty() && receipt > 0);
+  const auto j = Parse(bytes);
   const auto source = j.contains("source_id") ? Integer(j.at("source_id")) : 1;
   Require((source == 1 || source == 2 || source == 8 || source == 16) && (source & mask) &&
           (!j.contains("source_bit") || Integer(j.at("source_bit")) == source));

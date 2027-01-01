@@ -36,6 +36,7 @@ find_package(apriltag REQUIRED)
 find_package(apriltag_msgs REQUIRED)
 find_package(image_transport REQUIRED)
 find_package(oasis_msgs REQUIRED)
+find_package(oasis_room_msgs REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(rclcpp REQUIRED)
@@ -46,7 +47,7 @@ find_package(std_srvs REQUIRED)
 find_package(Threads REQUIRED)
 
 # One surveyed coordinate system for asynchronous tracking and projection
-add_library(train_scene STATIC src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/camera_epoch.cpp src/train/optical.cpp src/train/native_history.cpp src/train/smoother.cpp src/train/registration.cpp
+add_library(train_scene STATIC src/train/hallway_view.cpp src/train/tv.cpp src/train/scene.cpp src/train/messages.cpp src/train/tracker.cpp src/train/vision.cpp src/train/metric.cpp src/train/mount.cpp src/train/camera_epoch.cpp src/train/optical.cpp src/train/native_history.cpp src/train/smoother.cpp src/train/registration.cpp
   src/train/rail_geometry.cpp src/train/station_rails.cpp src/localization/station.cpp
   src/localization/camera.cpp src/localization/tilt.cpp src/localization/tag_fit.cpp
   src/localization/mount.cpp src/localization/region.cpp)
@@ -57,6 +58,7 @@ target_link_libraries(train_scene PUBLIC
   ament_index_cpp::ament_index_cpp
   ${geometry_msgs_TARGETS}
   ${oasis_msgs_TARGETS}
+  ${oasis_room_msgs_TARGETS}
   ${OpenCV_LIBRARIES}
   rclcpp::rclcpp
 )
@@ -188,7 +190,6 @@ add_library(depth_pose_visualizer_component SHARED
   src/train/guide_shadows.cpp
   src/train/hallway_gpu.cpp
   src/train/hallway_orbit.cpp
-  src/train/hallway_view.cpp
   src/train/tv_cabinet.cpp
   src/train/orbit_playback.cpp
   src/train/kinect.cpp
@@ -221,6 +222,7 @@ target_link_libraries(depth_pose_visualizer_component PRIVATE
   ${std_msgs_TARGETS}
   ${std_srvs_TARGETS}
   ${oasis_msgs_TARGETS}
+  ${oasis_room_msgs_TARGETS}
   ${OpenCV_LIBRARIES}
   rclcpp::rclcpp
   rclcpp_components::component

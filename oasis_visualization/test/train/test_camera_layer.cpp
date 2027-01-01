@@ -403,6 +403,9 @@ TEST(CameraLayer, EveryHudExcludesItsOwnCameraAndClearsLostPoses)
     }
     renderer.SetDeskCamera({}, {});
     reply.falcon_observation.stamp.sec = reply.hallway_observation.stamp.sec = 6;
+    const auto held = renderer.Cameras(&reply, 7.);
+    EXPECT_EQ(held.kinect.has_value(), view != View::Hallway);
+    reply.hallway_valid = reply.falcon_valid = false;
     const auto fixed = renderer.Cameras(&reply, 7.);
     EXPECT_FALSE(fixed.kinect);
     EXPECT_EQ(fixed.cameras.size(), view == View::Station ? 0u : 1u);
@@ -411,7 +414,7 @@ TEST(CameraLayer, EveryHudExcludesItsOwnCameraAndClearsLostPoses)
       EXPECT_EQ(fixed.cameras.front().bgr, VIOLET);
       EXPECT_LT(cv::norm(fixed.cameras.front().optical.matrix - scene.station.matrix), 1e-10);
     }
-    EXPECT_EQ(renderer.Cameras(nullptr, 7.).cameras.size(), fixed.cameras.size());
+    EXPECT_TRUE(renderer.Cameras(nullptr, 7.).Empty());
     reply.station.pose.orientation.w = NAN;
     EXPECT_TRUE(renderer.Cameras(&reply, 7.).Empty());
     reply.header.frame_id = "wrong";

@@ -183,14 +183,63 @@ the optional ROS parameter file on MegaPegasus is
 mesh poses. Move any desk carrying landmarks through the room hierarchy
 so its children move with it.
 
+## Room camera state
+
+MegaPegasus keeps an eight-second camera history in the same component
+that answers `/oasis/scene_at`. Use the reliable stream
+`/oasis/world/cameras` for individual updates. Query
+`/oasis/world/cameras_at` with [CamerasAt](../oasis_room_msgs/srv/CamerasAt.srv)
+for all five cameras at one ROS exposure. Each named slot reports
+[CameraState](../oasis_room_msgs/msg/CameraState.msg), including
+`UNAVAILABLE` when there is no coverage. The response header identifies
+the requested time. Each camera header identifies its own source exposure.
+Only the current map revision is eligible. A new sensor generation clears
+that camera's history. A clock rewind clears the history for all cameras.
+
+The latest packet at or before the request controls the result. A negative
+packet ends coverage immediately. A query never advances a visual stamp
+or extends the deadline. `MEASURED` and `MOUNT` denote a current fit and
+a stabilized Station mount respectively. `STATIONARY` preserves the
+original visual observation across an uninterrupted quiet interval.
+`PREDICTED` covers a short gap. To accommodate transport delay, a
+measured laptop pose can cover 750 ms and a measured Falcon pose
+250 ms for display. Other packets cover at most 135 ms. An explicit
+miss ends coverage and a stationary pose cannot outlive its IMU support. Covariance includes the original
+survey uncertainty and a motion allowance from the last visual support.
+Neither a held nor an extrapolated pose enters the optical train estimator.
+
+The legacy scene service uses this same history for Hallway, Falcon
+and Station. An empty Station distribution means unavailable. The HUD
+can use MP's relayed packets within their coverage on a service timeout.
+It never copies a previous train into that response. A negative reply
+takes precedence over an older relayed packet. Desk and Satellite models
+use the stream with their own calibration at the visual source stamp.
+
+### Station evidence
+
+Station's native optical worker reports wheel contact and a 24-point
+check of the onboard grid projection on `/station/optical/contact`.
+MegaPegasus joins that record by exact `exposure_ns` in either arrival
+order. The camera state retains the original data, calibration, generation,
+clocks and receipt time. Duplicate conflicting records mark the check
+unknown. A passing check needs median error at most 0.8 px, worst error
+at most 2 px and contrast at least 20 intensity levels.
+
+The onboard residuals have no six-axis transform or pose covariance.
+They share pixels with the MP fit. A disagreement flags the onboard
+calibration and prevents use of a rail-only prediction. It cannot move
+a valid checkerboard solution. Unknown evidence also withholds rail-only
+predictions. The independent train contact admission rules still apply.
+
 ## Camera topics
 
-The prefix is `/oasis/hallway` on Cinder, `/oasis/falcon` and
-`/oasis/desk` on Precision, and `/oasis/station` on MegaPegasus. Each view has a
+Cinder runs `/oasis/hallway`. Precision runs `/oasis/falcon`, `/oasis/desk`
+and `/oasis/satellite`. MegaPegasus runs `/oasis/station`. Each view has a
 `world_camera` component. The exposure clock drives all fits.
 
 | Suffix | Message | Meaning |
 | --- | --- | --- |
+| `localization` | `oasis_room_msgs/CameraState` | Registration for room queries, including explicit loss and the original visual and inertial times |
 | `pose` | `geometry_msgs/PoseWithCovarianceStamped` | T0 from the optical frame |
 | `predicted_pose` | `geometry_msgs/PoseWithCovarianceStamped` | Display prediction with a bounded age since the last measurement |
 | `mount_pose` | `geometry_msgs/PoseWithCovarianceStamped` | Station only, T0 from the optical frame with the mount held between detected shifts |
@@ -378,13 +427,12 @@ Solve both IPPE branches in local sheet coordinates. Check winding, depth,
 visible face, room half-spaces, inclination when available, image
 residuals and rank. The measured corners retain any survey nonplanarity.
 Each new tag pose requires two or more distinct fixed references with
-a resolved joint fit. Hallway can solve the same pair on its display
-path if the stamped pose has not arrived. A conflicting single print
-cancels the view. The [Hallway HUD](../oasis_visualization/models/README.md#moving-and-covering-the-kinect)
-can keep drawing a pair acquired at rest while specific force stays
-quiet. Without that evidence its local view expires after 135 ms.
-The display hold never extends a camera prediction or supplies a fix
-to the tracker. A print by itself retains its IPPE modes in
+a resolved joint fit. Cinder tests conflicting single prints against
+the last registered pair and current mapped geometry. Its
+[Hallway localizer](../oasis_visualization/models/README.md#moving-and-covering-the-kinect)
+can retain a pair acquired at rest while specific force stays quiet.
+Without quiet support its view expires after 135 ms.
+A print by itself retains its IPPE modes in
 `TagReport`. Count every canonical family and ID before hamming or
 corner filtering. Remove every copy of a repeated identity while
 retaining independently usable references. A visible TV marker supplies
@@ -573,10 +621,10 @@ It pairs `hd/apriltags_full` with `hd/image_rect_full/camera_info`
 at the same exposure in `camera_link`. The tracker, TV registration
 and Hallway all use this T0 pose, source stamp and covariance.
 
-Use the shared fixed-print solver above. The tracker expires the last
-observation after 750 ms. A delayed detector packet can check a HUD
-projection. Extending that display lease requires redundancy across
-prints because a displaced sheet could mimic a camera change.
+Precision consumes the stamped `/oasis/falcon/zupt` decisions in the
+localizer. A verified pair and continuous stationary decisions can
+bridge an occlusion. A missing sample for more than 135 ms, motion,
+contradictory fixed ink or a changed calibration invalidates the hold.
 
 Falcon is stationary. AHRS levels `base_link` at boot, so
 `/oasis/falcon/ahrs/gravity` loses the inclination of the camera.

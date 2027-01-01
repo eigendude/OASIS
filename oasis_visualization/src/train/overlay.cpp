@@ -323,33 +323,26 @@ CameraLayer Overlay::Cameras(const Query::Response* reply,
   if (reply &&
       (reply->header.frame_id != BASE_FRAME || rclcpp::Time(reply->header.stamp).seconds() != time))
     return layer;
-  // SceneAt.station is the fixed survey in T0. A registered view can
-  // still use its installed survey on a timeout. Never hold mobile poses.
-  if (m_view != View::Station)
-  {
-    // Local timeout responses omit the entire Station distribution.
-    const bool supplied =
-        reply && std::ranges::any_of(reply->station.covariance, [](double v) { return v != 0.; });
-    const auto pose = supplied ? LOCALIZATION::ReadPose(reply->station.pose)
-                               : std::optional<cv::Affine3d>(m_scene.station);
-    if (pose && cv::checkRange(pose->matrix))
+  // A zero distribution denotes an unavailable Station mount
+  if (m_view != View::Station && reply &&
+      ValidCovariance(LOCALIZATION::Cov(reply->station.covariance.data())))
+    if (const auto pose = LOCALIZATION::ReadPose(reply->station.pose))
       layer.cameras.emplace_back(m_module ? &*m_module : nullptr, *pose,
                                  m_stationGuide ? &*m_stationGuide : nullptr,
                                  cv::Vec3d(255, 105, 190));
-  }
   if (!reply)
     return layer;
   const rclcpp::Time exposure(reply->header.stamp);
 
-  auto fresh = [&](const auto& header, auto limit)
+  // MP checks the coverage interval. An older visual origin is expected
+  // when the localizer has continuous inertial support.
+  auto causal = [&](const auto& header)
   {
-    if (header.frame_id != BASE_FRAME || header.stamp.sec < 0)
-      return false;
-    const auto age = (exposure - rclcpp::Time(header.stamp)).nanoseconds();
-    return age >= 0 && std::chrono::nanoseconds(age) <= limit;
+    return header.frame_id == BASE_FRAME && header.stamp.sec >= 0 &&
+           header.stamp.nanosec < 1'000'000'000 && rclcpp::Time(header.stamp).nanoseconds() > 0 &&
+           rclcpp::Time(header.stamp) <= exposure;
   };
-  if (m_view != View::Falcon && reply->falcon_valid &&
-      fresh(reply->falcon_observation, FALCON_TAG_AGE))
+  if (m_view != View::Falcon && reply->falcon_valid && causal(reply->falcon_observation))
     if (const auto pose = LOCALIZATION::ReadPose(reply->falcon.pose))
     {
       auto& ship = layer.cameras.emplace_back(m_ship ? &*m_ship : nullptr, *pose,
@@ -362,9 +355,7 @@ CameraLayer Overlay::Cameras(const Query::Response* reply,
         ship.partInT0 = *pose * m_falconCamera->ToOptical();
       }
     }
-  // Use the same fixed mount support interval as the live Hallway fallback
-  if (m_view != View::Hallway && reply->hallway_valid &&
-      fresh(reply->hallway_observation, std::chrono::milliseconds(135)))
+  if (m_view != View::Hallway && reply->hallway_valid && causal(reply->hallway_observation))
     if (const auto pose = LOCALIZATION::ReadPose(reply->hallway.pose))
       layer.kinect.emplace(pose->inv(), *m_rgbGuide);
   return layer;
@@ -444,8 +435,7 @@ void Overlay::Draw(cv::Mat& image,
                    const Display& display,
                    std::optional<double> downward,
                    const std::optional<OrbitFocus>& focus,
-                   Finish* deferred,
-                   const std::optional<StationaryInterval::Window>& rest)
+                   Finish* deferred)
 {
   if (deferred)
     *deferred = {};
@@ -456,9 +446,6 @@ void Overlay::Draw(cv::Mat& image,
   if (time < m_time || time - m_time > 3)
   {
     m_landmarks.assign(m_scene.prints.size(), {});
-    m_falcon.reset();
-    m_observedAt.reset();
-    m_verifiedAt.reset();
   }
   m_time = time;
   const bool turn =
@@ -486,61 +473,15 @@ void Overlay::Draw(cv::Mat& image,
   cv::Affine3d camera;
   if (aligned)
     camera = Transform(hallway ? reply->hallway : reply->falcon).inv();
-  if (!hallway && aligned)
+  if (!hallway && tags)
   {
-    // A new registration needs its own evidence
-    if (!m_falcon || m_falcon->matrix != camera.matrix)
-      m_verifiedAt.reset();
-    m_falcon = camera;
-    m_observedAt.reset();
-    if (reply->falcon_observation.frame_id == BASE_FRAME)
-    {
-      const auto observed = rclcpp::Time(reply->falcon_observation.stamp);
-      const auto age = rclcpp::Time(reply->header.stamp) - observed;
-      if (observed.nanoseconds() > 0 && age.nanoseconds() >= 0 &&
-          std::chrono::nanoseconds(age.nanoseconds()) <= FALCON_TAG_AGE)
-        m_observedAt = std::chrono::nanoseconds(observed.nanoseconds());
-    }
-  }
-  if (!hallway && (reply || rest) && tags)
-  {
-    using Ns = std::chrono::nanoseconds;
-    const Ns exposure =
-        reply ? Ns{rclcpp::Time(reply->header.stamp).nanoseconds()} : rest->exposure;
-    const Ns detected{rclcpp::Time(tags->header.stamp).nanoseconds()};
-    if (m_falcon && detected <= exposure && exposure - detected <= FALCON_TAG_AGE)
-    {
-      const auto [support, outlier] = CheckFalcon(m_scene, measured, *m_falcon);
-      if (support == ProjectionSupport::Conflict)
-        m_verifiedAt.reset();
-      else if (support == ProjectionSupport::Verified)
-      {
-        m_verifiedAt = detected;
-        for (size_t i = 0; i < measured.size(); ++i)
-          if (m_scene.prints[i].reference && measured[i] && i != outlier)
-            m_landmarks[i].visible = true;
-      }
-      // A missing print cannot renew the last pair's exposure deadline
-      if (reply && m_verifiedAt && exposure - *m_verifiedAt <= FALCON_TAG_AGE)
-      {
-        aligned = true;
-        camera = *m_falcon;
-      }
-    }
-    // A delayed observation can verify a transform, never supply pixels
-    if (detected != exposure)
+    // Never paint pixels from a delayed exposure or infer a camera from ink
+    if (reply && tags->header.stamp != reply->header.stamp)
       measured.assign(m_scene.prints.size(), {});
-  }
-
-  // Extend only the local projection. Both the optical observation and
-  // the corroborating pair must belong to this same stationary interval.
-  // The actual scene still controls the car and other moving objects.
-  if (m_view == View::Falcon && !aligned && rest && m_falcon && m_verifiedAt && m_observedAt &&
-      rest->since <= *m_observedAt && *m_observedAt <= rest->exposure &&
-      rest->since <= *m_verifiedAt && *m_verifiedAt <= rest->exposure)
-  {
-    aligned = true;
-    camera = *m_falcon;
+    else if (aligned)
+      for (size_t i = 0; i < measured.size(); ++i)
+        if (m_scene.prints[i].reference && measured[i])
+          m_landmarks[i].visible = true;
   }
 
   // Only the camera path persists. Compose this exposure's live surfaces

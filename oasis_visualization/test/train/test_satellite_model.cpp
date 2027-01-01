@@ -121,8 +121,7 @@ TEST(SatelliteModel, BothLaptopsRespectRegisteredAndDestinationDepth)
   renderer.SetSatelliteCamera(view.inv() * cv::Affine3d(V(0, 3.2, -.1), V(.6, -.2, 1.9)),
                               SATELLITE);
   auto layer = renderer.Cameras(nullptr, 1.);
-  ASSERT_EQ(layer.cameras.size(), 3u);
-  layer.cameras.pop_back(); // Omit Station for the foreground comparison
+  ASSERT_EQ(layer.cameras.size(), 2u);
   HudDepth paint(size);
   cv::Mat depth(size, CV_16U, cv::Scalar(4000));
   cv::Mat clear = cv::Mat::zeros(size, CV_8UC3);
