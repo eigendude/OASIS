@@ -139,3 +139,51 @@ class TestCameraWatch(unittest.TestCase):
         s, h, w = self.sample()
         del s["camera_timing"]["native_grid"]
         self.assertTrue(self.watch.observe(s, h, w))
+
+
+class TestFailureTiming(unittest.TestCase):
+    def test_timing_only(self):
+        import os, struct, tempfile
+        from unittest.mock import patch
+        from camera_watch import failure_timing
+
+        with tempfile.TemporaryFile() as f:
+            fd = f.fileno()
+            offset = 64 + 4 * 461120
+            base = (9, 0x31564C534953414F, 42, 0, 39, 0, 123, 456)
+            f.truncate(offset + 4096)
+            os.pwrite(fd, struct.pack("<8q", *base), 0)
+            for i, state in enumerate((0, 1, 2, 3)):
+                e = [1, 456, i, 100, 200, 110, 120, 130] + [0] * 24
+                e[14:17] = [640, 480, 2]
+                e[29] = 4
+                e[31] = i + 1
+                os.pwrite(fd, struct.pack("<ii32q", state, 0, *e), 64 + i * 461120)
+                os.pwrite(fd, struct.pack("<4q", i, 140, 160, 165), offset + i * 32)
+            original = os.pread
+            calls = []
+
+            def read(d, size, position):
+                self.assertTrue(
+                    position >= offset
+                    or (position == 0 and size == 64)
+                    or ((position - 64) % 461120 == 0 and size == 264)
+                )
+                data = original(d, size, position)
+                calls.append(position)
+                if position == 64 and calls.count(position) == 2:
+                    return b"X" + data[1:]
+                if position == offset and calls.count(position) == 2:
+                    return b"Y" + data[1:]
+                return data
+
+            with patch("os.pread", side_effect=read):
+                rec = failure_timing(fd, base)
+            self.assertEqual([x["sequence"] for x in rec["slots"]], [2, 3])
+            self.assertEqual([x[0] for x in rec["video"]], [1, 2, 3])
+            self.assertEqual(12, len(calls))
+            with self.assertRaises(ValueError):
+                failure_timing(fd, base[:-1] + (457,))
+            f.truncate(100)
+            with self.assertRaises(ValueError):
+                failure_timing(fd, base)

@@ -148,3 +148,77 @@ class CameraWatch:
         if not failed:
             self.last = progress
         return tuple(failed)
+
+
+def failure_timing(fd: int, baseline: tuple[int, ...]) -> dict[str, Any]:
+    """After signaling withdrawal only, sample v1 metadata without occupying a slot.
+
+    Each exposure and video row is individually double-read. Missing or
+    in-progress records remain unknown. No image bytes or ring state writes.
+    """
+    import os
+    import struct
+
+    stride = 461120
+    video = 64 + 4 * stride
+    if os.fstat(fd).st_size != video + 128 * 32:
+        raise ValueError("unrecognized frame ring")
+
+    def header() -> tuple[int, ...]:
+        h = struct.unpack("<8q", os.pread(fd, 64, 0))
+        if not CameraWatch._header(h) or h[6:] != baseline[6:]:
+            raise ValueError("closed or different generation")
+        return h
+
+    def stable(size: int, offset: int) -> bytes:
+        a = os.pread(fd, size, offset)
+        if len(a) != size or a != os.pread(fd, size, offset):
+            return b""
+        return a
+
+    start = header()
+    slots = []
+    for i in range(4):
+        row = stable(264, 64 + i * stride)
+        if not row:
+            continue
+        state, _, *e = struct.unpack("<ii32q", row)
+        if (
+            state in (0, 2, 3)
+            and e[:2] == [1, start[7]]
+            and 0 < e[3] <= e[5] <= e[6] <= e[7]
+            and 0 < e[31] <= start[2]
+            and e[14:17] == [640, 480, 2]
+        ):
+            slots.append(
+                dict(
+                    sequence=e[2],
+                    sensor_ns=e[3],
+                    exposure_ns=e[4],
+                    complete_ns=e[5],
+                    available_ns=e[6],
+                    ready_ns=e[7],
+                    copy_cpu_ns=e[29],
+                    request=e[26],
+                    ordinal=e[31],
+                    state=state,
+                )
+            )
+    # Bracket the small video tail independently. A changing row or a
+    # modulo collision is not evidence that video publication failed.
+    first = os.pread(fd, 4096, video)
+    second = os.pread(fd, 4096, video)
+    published = []
+    for i in range(0, min(len(first), len(second)) - 31, 32):
+        row = first[i : i + 32]
+        if row != second[i : i + 32]:
+            continue
+        seq, begin, encoded, end = struct.unpack("<4q", row)
+        if seq >= 0 and seq % 128 == i // 32 and 0 < begin <= encoded <= end:
+            published.append([seq, begin, encoded, end])
+    return dict(
+        head=start,
+        slots=slots,
+        video=sorted(published, key=lambda r: r[3])[-16:],
+        tail=header(),
+    )
