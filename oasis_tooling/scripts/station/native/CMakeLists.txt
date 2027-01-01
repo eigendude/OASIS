@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Garrett Brown
+# Copyright (C) 2026-2027 Garrett Brown
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.18)
 project(station_native LANGUAGES CXX)
@@ -25,6 +25,10 @@ target_link_libraries(station-optical PRIVATE station_native ${OpenCV_LIBS} Thre
 target_compile_options(station-optical PRIVATE -Wall -Wextra -Werror)
 set_target_properties(station-optical station-shadow PROPERTIES INSTALL_RPATH "$ORIGIN" BUILD_RPATH_USE_ORIGIN TRUE)
 enable_testing()
+add_executable(station-copy-test tap_copy_test.cpp)
+target_compile_options(station-copy-test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(station-copy-test PRIVATE Threads::Threads)
+add_test(NAME station-copy COMMAND station-copy-test)
 add_executable(station-test test.cpp)
 target_link_libraries(station-test PRIVATE station_native station_supervisor Threads::Threads)
 add_test(NAME station-native COMMAND station-test)

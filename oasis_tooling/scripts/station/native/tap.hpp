@@ -1,7 +1,7 @@
-// Copyright (C) 2026 Garrett Brown
+// Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "planes.hpp"
+#include "tap_copy.hpp"
 
 #include <cerrno>
 #include <cstdlib>
@@ -21,6 +21,7 @@ namespace station
 // One mapping per camera start. The reader holds no DMA or request reference.
 class Tap
 {
+  CopyDiagnostics diagnostics;
   Ring* ring = nullptr;
   std::string name;
   void notify()
@@ -28,7 +29,7 @@ class Tap
     ring->wake.fetch_add(1);
     syscall(SYS_futex, &ring->wake, FUTEX_WAKE, 1, nullptr, nullptr, 0);
   }
-  static bool sync(int fd, uint64_t op)
+  static int sync(int fd, uint64_t op)
   {
     dma_buf_sync s{DMA_BUF_SYNC_READ | op};
     int rc;
@@ -36,7 +37,7 @@ class Tap
     {
       rc = ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
     } while (rc < 0 && (errno == EINTR || errno == EAGAIN));
-    return rc == 0;
+    return rc == 0 ? 0 : (rc < 0 ? errno : EIO);
   }
 
 public:
@@ -63,6 +64,7 @@ public:
       unlink(name.c_str());
       throw std::runtime_error("Cannot allocate Station frame ring");
     }
+    diagnostics.reset();
     ring = new (data) Ring{};
     ring->generation = generation;
     ring->version.store(Ring::magic);
@@ -78,41 +80,15 @@ public:
     ring = nullptr;
   }
   bool active() const { return ring; }
-  void copy(Exposure e, int fd, const void* data)
+  const CopyDiagnostics& copyDiagnostics() const { return diagnostics; }
+  CopyResult copy(Exposure e, int fd, const void* data)
   {
-    e.ordinal = ++ring->ordinal;
-    if (!e.sensor_ns || !e.complete_ns || !e.exposure_us || !e.format)
-    {
-      ++ring->failed;
-      return;
-    }
-    Slot* slot = ring->reserve();
-    if (!slot)
-      return;
-    e.version = 1;
-    e.generation = ring->generation;
-    e.pid = getpid();
-    auto start = ns(CLOCK_THREAD_CPUTIME_ID);
-    slot->image.e = e;
-    bool ok = sync(fd, DMA_BUF_SYNC_START);
-    if (ok)
-    {
-      ok = pack(slot->image, static_cast<const uint8_t*>(data));
-      ok = sync(fd, DMA_BUF_SYNC_END) && ok;
-    }
-    if (!ok)
-    {
-      ++ring->failed;
-      slot->state.store(0);
-      return;
-    }
-    auto& out = slot->image.e;
-    out.dropped = ring->dropped.load();
-    out.failed = ring->failed.load();
-    out.copy_cpu_ns = ns(CLOCK_THREAD_CPUTIME_ID) - start;
-    out.ready_ns = ns();
-    slot->state.store(2);
-    notify();
+    const auto result =
+        diagnostics.copy(*ring, e, data, [fd](bool begin)
+                         { return sync(fd, begin ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END); });
+    if (result.copied())
+      notify();
+    return result;
   }
   void video(uint32_t sequence, int64_t start, int64_t encoded)
   {
