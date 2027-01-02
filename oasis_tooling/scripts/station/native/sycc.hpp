@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Garrett Brown
+// Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #ifdef __aarch64__
@@ -27,6 +27,8 @@ inline void sycc16(const uint8_t* y, const uint8_t* cb, const uint8_t* cr, uint8
   };
   uint8x16x3_t p{{convert(454, 0), convert(-88, -183), convert(0, 359)}};
   vst3q_u8(bgr, p);
+  if (!rg)
+    return;
   auto store = [](float* out, uint16x8_t sum)
   {
     vst1q_f32(out, vcvtq_n_f32_u32(vmovl_u16(vget_low_u16(sum)), 1));

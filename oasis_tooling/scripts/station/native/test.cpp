@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Garrett Brown
+// Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #ifdef NDEBUG
 #undef NDEBUG
@@ -60,6 +60,30 @@ int main()
       }
     }
 #endif
+  {
+    std::vector<uint8_t> source(bytes, 128), output(area * 3);
+    for (int i = 0; i < area; ++i)
+      source[i] = uint8_t(i);
+    assert(!station_bgr(nullptr, bytes, output.data(), area * 3));
+    assert(!station_bgr(source.data(), bytes, nullptr, area * 3));
+    assert(!station_bgr(source.data(), bytes - 1, output.data(), area * 3));
+    assert(!station_bgr(source.data(), bytes, output.data(), area * 3 - 1));
+    assert(station_bgr(source.data(), bytes, output.data(), area * 3));
+    for (int i = 0; i < area * 3; ++i)
+      assert(output[i] == source[i / 3]);
+    // A single U,V sample affects exactly the corresponding two-by-two block
+    source[area] = 255;
+    source[area * 5 / 4] = 0;
+    assert(station_bgr(source.data(), bytes, output.data(), area * 3));
+    assert(output[0] >= 225 && !output[2] && output[3] >= 226 && !output[5]);
+    assert(output[3 * width] == 255 && output[3 * width + 3] == 255);
+    assert(output[6] == 2 && output[6 * width] == source[2 * width]);
+    Observation a{}, b{};
+    assert(station_detect(source.data(), bytes, Format::Bt601Full, &a));
+    assert(!station_detect_bgr(source.data(), bytes, nullptr, area * 3, &b));
+    assert(station_detect_bgr(source.data(), bytes, output.data(), area * 3, &b));
+    assert(!std::memcmp(&a, &b, sizeof a));
+  }
   auto image = std::make_unique<Image>();
   auto& h = image->e;
   h.cols = 640;

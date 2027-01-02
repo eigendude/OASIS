@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Garrett Brown
+// Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #include "panel.hpp"
 
@@ -25,13 +25,30 @@ int nearest(double x)
   return int(nearbyint(x));
 }
 
+// The held registration specifies OpenCV's full-range YCrCb transform
+void convertCalibrated(const uint8_t* data, Mat& dest)
+{
+  auto* in = const_cast<uint8_t*>(data);
+  Mat planes[3] = {Mat(height, width, CV_8U, in), Mat(), Mat()};
+  for (int i = 1; i <= 2; ++i)
+  {
+    Mat src(height / 2, width / 2, CV_8U, in + area + (2 - i) * area / 4);
+    resize(src, planes[i], planes[0].size(), 0, 0, INTER_NEAREST);
+  }
+  Mat ycrcb;
+  merge(planes, 3, ycrcb);
+  cvtColor(ycrcb, dest, COLOR_YCrCb2BGR);
+}
+
 // Y for the fiducial. Only convert the colour-sensitive search strip
 // and any projected grip samples outside that strip.
 struct Frame
 {
   const uint8_t* data;
   Format format;
-  Mat gray = Mat(180, width, CV_8U), strip = Mat(130, width, CV_8UC3), rg = Mat(130, width, CV_32F);
+  Mat gray{};
+  mutable Mat strip{}, rg{};
+  mutable array<bool, 130> ready{};
   Mat calibrated = Mat();
   Vec3b pixel(int y, int x) const
   {
@@ -54,6 +71,8 @@ struct Frame
   }
   void prepare()
   {
+    strip.create(130, width, CV_8UC3);
+    rg.create(130, width, CV_32F);
     if (format == Format::Bgr)
       cvtColor(Mat(180, width, CV_8UC3, const_cast<uint8_t*>(data)), gray, COLOR_BGR2GRAY);
     else
@@ -66,64 +85,75 @@ struct Frame
     }
     // The Motor Study references used full-range Y, Cr, Cb with nearest
     // chroma expansion. Keep original luma for the independent grid.
-    if (calibrated_ycrcb && format == Format::Bt601Full)
+    if (calibrated.empty() && calibrated_ycrcb && format == Format::Bt601Full)
     {
-      auto* in = const_cast<uint8_t*>(data);
-      Mat planes[3] = {Mat(height, width, CV_8U, in), Mat(), Mat()};
-      for (int i = 1; i <= 2; ++i)
-      {
-        Mat src(height / 2, width / 2, CV_8U, in + area + (2 - i) * area / 4);
-        resize(src, planes[i], planes[0].size(), 0, 0, INTER_NEAREST);
-      }
-      Mat ycrcb;
-      merge(planes, 3, ycrcb);
-      cvtColor(ycrcb, calibrated, COLOR_YCrCb2BGR);
+      convertCalibrated(data, calibrated);
     }
+  }
+
+  // Convert each requested row once. Profiles need only two bands and many
+  // frames have no edge that requires the full stripe or grille windows.
+  void prepareRow(int y) const
+  {
+    if (ready[y - band])
+      return;
+    ready[y - band] = true;
     // Keep colour filters in strip coordinates. Fiducial and grip
     // pixels remain in the native frame, as do both optical rays.
     static_assert(band + panel_shift_px >= 0 && 370 + panel_shift_px <= height);
-    for (int y = band; y < 370; y++)
-    {
-      const int row = y + panel_shift_px;
-      auto* dest = strip.ptr<Vec3b>(y - band);
-      float* val = rg.ptr<float>(y - band);
+    const int row = y + panel_shift_px;
+    auto* dest = strip.ptr<Vec3b>(y - band);
+    float* val = rg.ptr<float>(y - band);
 #ifdef __aarch64__
-      if (!calibrated_ycrcb && format == Format::Bt601Full)
-      {
-        auto* chroma = data + area + (row / 2) * (width / 2);
-        for (int x = 0; x < width; x += 16)
-          sycc16(data + row * width + x, chroma + x / 2, chroma + area / 4 + x / 2,
-                 strip.ptr<uint8_t>(y - band) + 3 * x, val + x);
-        continue;
-      }
+    if (!calibrated_ycrcb && format == Format::Bt601Full)
+    {
+      auto* chroma = data + area + (row / 2) * (width / 2);
+      for (int x = 0; x < width; x += 16)
+        sycc16(data + row * width + x, chroma + x / 2, chroma + area / 4 + x / 2,
+               strip.ptr<uint8_t>(y - band) + 3 * x, val + x);
+      return;
+    }
 #endif
-      for (int x = 0; x < width; x++)
-      {
-        auto p = pixel(row, x);
-        dest[x] = p;
-        val[x] = (p[1] + p[2]) * 0.5f;
-      }
+    for (int x = 0; x < width; x++)
+    {
+      auto p = pixel(row, x);
+      dest[x] = p;
+      val[x] = (p[1] + p[2]) * 0.5f;
     }
   }
-  float sample(int y, int x) const { return rg.ptr<float>(y - band)[x]; }
-  Vec3b color(int y, int x) const { return strip.ptr<Vec3b>(y - band)[x]; }
+  Vec3b color(int y, int x) const
+  {
+    prepareRow(y);
+    return strip.ptr<Vec3b>(y - band)[x];
+  }
   float mean(int y, int h, int x, int w) const
   {
     float a = 0;
     for (int j = y; j < y + h; j++)
     {
+      prepareRow(j);
+      const auto* values = rg.ptr<float>(j - band);
       float b = 0;
       for (int i = x; i < x + w; i++)
-        b += sample(j, i);
+        b += values[i];
       a += b / w;
     }
     return a / h;
   }
   Mat profile(int y, int n) const
   {
-    Mat row(1, width, CV_32F);
-    for (int x = 0; x < width; x++)
-      row.at<float>(x) = mean(y, n, x, 1);
+    // Keep each column's addition order, visiting adjacent pixels together
+    Mat row = Mat::zeros(1, width, CV_32F);
+    auto* sums = row.ptr<float>();
+    for (int j = y; j < y + n; ++j)
+    {
+      prepareRow(j);
+      const auto* values = rg.ptr<float>(j - band);
+      for (int x = 0; x < width; ++x)
+        sums[x] += values[x];
+    }
+    for (int x = 0; x < width; ++x)
+      sums[x] /= n;
     GaussianBlur(row, row, Size(9, 1), 1.5);
     return row.colRange(0, width - 10) - row.colRange(10, width);
   }
@@ -352,10 +382,41 @@ void detect(Frame& f, Observation& o)
     o.s_m = o.u = o.v = o.side_m = NAN;
 }
 } // namespace
-extern "C" bool station_detect(const uint8_t* data,
-                               int length,
-                               Format format,
-                               Observation* out) noexcept
+extern "C" bool station_bgr(const uint8_t* data, int length, uint8_t* out, int size) noexcept
+{
+  if (!data || length != bytes || !out || size != area * 3)
+    return false;
+  try
+  {
+    cv::Mat dest(height, width, CV_8UC3, out);
+    if (calibrated_ycrcb)
+      convertCalibrated(data, dest);
+    else
+    {
+#ifdef __aarch64__
+      for (int y = 0; y < height; ++y)
+      {
+        const auto* u = data + area + (y / 2) * (width / 2);
+        for (int x = 0; x < width; x += 16)
+          sycc16(data + y * width + x, u + x / 2, u + area / 4 + x / 2,
+                 dest.ptr<uint8_t>(y) + 3 * x, nullptr);
+      }
+#else
+      Frame f{data, Format::Bt601Full};
+      for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+          dest.at<cv::Vec3b>(y, x) = f.pixel(y, x);
+#endif
+    }
+    return true;
+  }
+  catch (...)
+  {
+    return false;
+  }
+}
+static bool observe(
+    const uint8_t* data, int length, Format format, Observation* out, uint8_t* bgr) noexcept
 {
   if (!out)
     return false;
@@ -369,6 +430,8 @@ extern "C" bool station_detect(const uint8_t* data,
   try
   {
     Frame f{data, format};
+    if (bgr)
+      f.calibrated = cv::Mat(height, width, CV_8UC3, bgr);
     out->reason = Reason::Missing;
     detect(f, *out);
     return true;
@@ -378,5 +441,18 @@ extern "C" bool station_detect(const uint8_t* data,
     out->reason = Reason::Format;
     return false;
   }
+}
+extern "C" bool station_detect(const uint8_t* data,
+                               int length,
+                               Format format,
+                               Observation* out) noexcept
+{
+  return observe(data, length, format, out, nullptr);
+}
+extern "C" bool station_detect_bgr(
+    const uint8_t* data, int length, uint8_t* bgr, int size, Observation* out) noexcept
+{
+  return out && station_bgr(data, length, bgr, size) &&
+         observe(data, length, Format::Bt601Full, out, bgr);
 }
 } // namespace station
