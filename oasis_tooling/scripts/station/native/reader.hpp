@@ -1,8 +1,9 @@
-// Copyright (C) 2026 Garrett Brown
+// Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "supervisor.hpp"
 
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -10,8 +11,10 @@
 #include <iostream>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include <sys/socket.h>
+#include <unistd.h>
 
 namespace station
 {
@@ -25,11 +28,34 @@ struct Record
 static_assert(sizeof(Record) == 512);
 struct Queue
 {
-  std::array<Image, 8> images;
+  // Allocate the eight raw slots before capture only for a requested archive
+  std::vector<Image> images;
+  bool discard = false;
+  uint64_t discarded = 0;
   std::array<Record, 256> rows;
   std::atomic<uint64_t> written{0}, received{0}, stored{0}, saved{0};
   std::atomic<bool> finish{false};
   bool live = false;
+  int notice[2]{-1, -1};
+  ~Queue()
+  {
+    for (int fd : notice)
+      if (fd >= 0)
+        close(fd);
+  }
+  // Only the trace writer can wait. Coalesce work by draining all available
+  // records after each wake. A full socket already contains a notification.
+  void notify()
+  {
+    if (notice[0] < 0)
+      return;
+    ssize_t n;
+    do
+      n = send(notice[0], "!", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+    while (n < 0 && errno == EINTR);
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+      shutdown(notice[0], SHUT_WR);
+  }
   // Only this thread can wait on a filesystem. Missing rows or failed
   // writes invalidate evidence closure, never delay detector or acquisition.
   void drain(std::ofstream& events, std::ofstream& raw)
@@ -50,7 +76,18 @@ struct Queue
         ++saved;
       }
       else
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      {
+        char buf[256];
+        ssize_t n;
+        do
+          n = recv(notice[1], buf, sizeof buf, 0);
+        while (n < 0 && errno == EINTR);
+        if (n <= 0)
+        {
+          events.setstate(std::ios::badbit);
+          return;
+        }
+      }
     }
   }
 };
@@ -61,6 +98,7 @@ struct Worker
   int observer = -1;
   int64_t count = 0, missing = 0, remote_drop = 0, local_drop = 0, archive_drop = 0,
           archive_requested = 0, last = -1, stamp = 0;
+  int64_t observer_drop = 0;
   int64_t raw_start = 0, raw_end = 0;
   // The ordinary build has no optional observer or extra runtime dependencies
   struct Ignore
@@ -109,8 +147,8 @@ struct Worker
     r.submitted = ns();
     // The owner has a separate datagram queue. A stalled ROS relay
     // cannot block it. Only exact matches can replace duplicate work.
-    if (observer >= 0)
-      send(observer, &r, sizeof r, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (observer >= 0 && send(observer, &r, sizeof r, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof r)
+      ++observer_drop;
     if (telemetry >= 0 && send(telemetry, &r, sizeof r, MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof r)
       ++remote_drop;
     r.archive = -1;
@@ -141,11 +179,15 @@ struct Worker
           r.prior_video_seq = target;
       }
     }
-    if (q.received - q.written < q.rows.size())
+    if (q.discard)
+      ++q.discarded;
+    else if (q.received - q.written < q.rows.size())
     {
       q.rows[q.received % q.rows.size()] = r;
       ++q.received;
     }
+    if (!q.discard)
+      q.notify();
     ++count;
     static_assert(noexcept(after(image, r)));
     after(image, r);

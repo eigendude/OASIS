@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Garrett Brown
+// Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #include "reader.hpp"
 #ifdef STATION_PRIVATE_ATTACHMENT
@@ -128,15 +128,27 @@ int main(int argc, char** argv)
   std::ofstream events(argv[7], std::ios::binary), raw(argv[8], std::ios::binary);
   if (!events || !raw)
     return 6;
-  auto start = ns();
   q->live = argc == 10;
+  const auto duration = atoll(argv[6]);
+  if (duration > 0)
+    q->images.resize(8);
+  // Only the explicit live discard mode can omit the evidence writer
+  q->discard = q->live && !duration && std::string(argv[7]) == "/dev/null" &&
+               std::string(argv[8]) == "/dev/null";
+  auto start = ns();
   Worker w{*q, atoi(argv[2]), atoi(argv[3])};
   if (argc == 10)
     w.observer = atoi(argv[9]);
   w.raw_start = start + atoll(argv[5]) * 1000000000LL;
-  w.raw_end = w.raw_start + atoll(argv[6]) * 1000000000LL;
+  w.raw_end = w.raw_start + duration * 1000000000LL;
   int rc = 7;
-  std::thread writer([&] { q->drain(events, raw); });
+  std::thread writer;
+  if (!q->discard)
+  {
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, q->notice))
+      return 6;
+    writer = std::thread([&] { q->drain(events, raw); });
+  }
   if (std::string(argv[1]).find("replay:") == 0)
   {
     std::ifstream input(argv[1] + 7, std::ios::binary);
@@ -150,15 +162,18 @@ int main(int argc, char** argv)
     rc = run(w, argv[1], start + atoll(argv[4]) * 1000000000LL);
 #endif
   q->finish = true;
-  writer.join();
+  q->notify();
+  if (writer.joinable())
+    writer.join();
   events.close();
   raw.close();
   std::cout << "processed " << w.count << " discontinuities " << w.missing << " logged "
             << q->written << " supervisor_failed " << w.local_drop << " remote_failed "
             << w.remote_drop << " requested " << w.archive_requested << " stored " << q->saved
-            << " archive_failed " << w.archive_drop << '\n';
+            << " archive_failed " << w.archive_drop << " discarded " << q->discarded
+            << " observer_failed " << w.observer_drop << '\n';
   if (!events || !raw || w.archive_drop || w.local_drop || w.remote_drop ||
-      w.count != int64_t(q->written))
+      w.count != int64_t(q->written + q->discarded))
     return 9;
   return rc;
 }
