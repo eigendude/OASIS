@@ -16,8 +16,43 @@ static void require(bool ok)
     std::abort();
 }
 
+static void packing()
+{
+  auto image = std::make_unique<Image>();
+  for (int stride : {width, width + 32})
+    for (int planes : {1, 3})
+    {
+      auto& e = image->e;
+      e.format = int(Format::Bt601Full);
+      e.cols = width;
+      e.rows = height;
+      e.stride = stride;
+      e.planes = planes;
+      e.offset_u = stride * height;
+      e.offset_v = e.offset_u * 5 / 4;
+      e.length = e.used = e.offset_u * 3 / 2;
+      std::vector<uint8_t> source(e.length, 255);
+      size_t n = 0;
+      for (int i = 0; i < e.length; ++i)
+      {
+        int div = i < e.offset_u ? 1 : 2;
+        if (i % (stride / div) < width / div)
+          source[i] = n++ % 251;
+      }
+      require(n == bytes && pack(*image, source.data()));
+      for (size_t i = 0; i < n; ++i)
+        require(image->pixels[i] == i % 251);
+      --e.used;
+      require(!pack(*image, source.data()));
+      ++e.used;
+      --e.offset_v;
+      require(!pack(*image, source.data()));
+    }
+}
+
 int main()
 {
+  packing();
   auto ring = std::make_unique<Ring>();
   ring->generation = 7;
   CopyDiagnostics counts;

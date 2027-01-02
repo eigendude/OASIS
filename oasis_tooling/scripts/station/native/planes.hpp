@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Garrett Brown
+// Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "panel.hpp"
@@ -40,6 +40,12 @@ inline bool pack(Image& image, const uint8_t* source)
       e.used < e.offset_u * 3 / 2 || e.length < e.used)
     return false;
   auto* dest = image.pixels.data();
+  // After layout validation, tightly packed Y, U and V are one span
+  if (e.stride == width)
+  {
+    std::memcpy(dest, source, bytes);
+    return true;
+  }
   for (int plane = 0; plane < 3; plane++)
   {
     int div = plane ? 2 : 1;
