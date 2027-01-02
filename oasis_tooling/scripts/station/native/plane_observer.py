@@ -274,7 +274,37 @@ class PlaneObserver:
             p.update(status="grid", s_m=None)
             return Evidence(e, View(None, None), p, detail)
         view: View = self.resolve(e, r, p, proof)
+        if self.registered and p["status"] == "observed":
+            self.check_endpoint(p, detail)
         return Evidence(e, view, p, detail)
+
+    def check_endpoint(self, p: Row, detail: Row) -> None:
+        """Withhold a held edge whose sample cell crosses registered support.
+
+        Project the four corners around the measured horizontal and vertical
+        centroids with the original geometry. This sensitivity check is neither
+        a confidence interval nor a bound on lens, placement or codec error.
+        Preserve the independent occupied view and raw candidates on a veto.
+        """
+        hit: Row = next(
+            h for h in p["candidates"] if h.get("striped") and h.get("valid")
+        )
+        probe: list[float] = [
+            (
+                self.panel.intersection(hit["u_px"] + du, hit["v_px"] + dv)[0]
+                + self.panel.offset
+            )
+            * 0.001
+            for du in (-0.5, 0.5)
+            for dv in (-0.5, 0.5)
+        ]
+        if not all(map(math.isfinite, probe)):
+            raise ValueError("Non-finite Station endpoint projection")
+        detail["sample_cell_m"] = probe
+        if not all(contact.SPAN[0] <= x <= contact.SPAN[1] for x in probe):
+            detail["endpoint_candidate_m"] = p["s_m"]
+            p.update(status="ambiguous", s_m=None)
+            self.interrupt()
 
     def resolve(
         self, e: tuple[int, ...], r: tuple[Any, ...], p: Row, proof: Row

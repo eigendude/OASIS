@@ -342,3 +342,24 @@ def test_track_offset(tmp_path: Path) -> None:
     ):
         with pytest.raises(ValueError, match="track offset"):
             PlaneObserver(Path("unused"), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("u", "held"), [(0.0, True), (0.25, True), (0.5, False), (4.0, False)]
+)
+def test_endpoint_sample_cell(u: float, held: bool) -> None:
+    optics: Any = Mock()
+    optics.panel.offset = 0.0
+    optics.panel.intersection = lambda x, y: (100.0 + x, y)
+    candidate: Row = dict(striped=True, valid=True, u_px=u, v_px=2.0)
+    raw: float = (100.0 + u) * 0.001
+    p: Row = dict(status="observed", s_m=raw, candidates=[candidate])
+    detail: Row = {}
+    with patch.object(contact, "SPAN", (0.100, 0.250)):
+        PlaneObserver.check_endpoint(optics, p, detail)
+    assert len(detail["sample_cell_m"]) == 4 and p["candidates"] == [candidate]
+    assert (p["status"] == "ambiguous") is held
+    if held:
+        assert p["s_m"] is None and detail["endpoint_candidate_m"] == raw
+    else:
+        assert p["s_m"] == raw and "endpoint_candidate_m" not in detail
