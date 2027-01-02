@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import field
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -117,6 +118,20 @@ def encode(reply: Row, audit: Row | None, cpu: int) -> bytes:
     return data[:-1] + b',"preview_wire":' + json.dumps(wire).encode() + b"}"
 
 
+@dataclass
+class Inbox:
+    """One normal intake budget, including any packets decoded between ticks."""
+
+    rows: list[Row] = field(default_factory=list)
+    receipts: list[Row] = field(default_factory=list)
+    count: int = 0
+    damaged: bool = False
+
+    @property
+    def remaining(self) -> int:
+        return 0 if self.damaged else 16 - self.count
+
+
 class FramePreview:
     """One idle query, one newly delivered picture, one independent screen."""
 
@@ -124,6 +139,13 @@ class FramePreview:
         self.service = service
         self.pending: Pending | None = None
         self.notify = Wake(service.camera, self.schedule)
+
+    armed: bool = False
+
+    def arm_idle(self) -> None:
+        if not self.armed and self.pending is None and self.service.idle_intake():
+            self.armed = True
+            self.notify.request.set()
 
     def schedule(self) -> None:
         # Station's single-threaded EventsExecutor rejects guard conditions.
@@ -226,7 +248,22 @@ class FramePreview:
         # spin_station serializes this task with the input timer.
         # Never take commands, poll actuators or advance an experiment here.
         p = self.pending
-        if p is None:
+        if self.armed:
+            self.armed = False
+            if p is None:
+                s = self.service
+                if not s.idle_intake():
+                    return
+                try:
+                    if select.select([s.commands], [], [], 0)[0]:
+                        return
+                except (ValueError, OSError):
+                    return  # Leave intake to the normal timer.
+                s.receive_early()
+                self.arm_idle()
+                return
+        # Never use a queued wake for a timer-only preview.
+        if p is None or p.audit["mode"] not in ("event", "combined"):
             return
         service = self.service
         if (

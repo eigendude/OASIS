@@ -117,6 +117,9 @@ PUBLICATION_LIMIT: float = PUBLICATION_LIMIT_NS / 1_000_000_000
 
 class StationService:
     profile: OwnerProfile | None = None
+    inbox: station_frame.Inbox | None = None
+    camera_tasks: int = 0
+    camera_events: int = 0
 
     def __init__(
         self, station: StationInput, manager: StationManager, root: Path
@@ -191,6 +194,8 @@ class StationService:
             configuration()
             self.timing = OwnerTiming()
             self.frames = station_frame.FramePreview(self)
+            if os.environ.get("OASIS_STATION_CAMERA_WAKE") == "1":
+                self.inbox = station_frame.Inbox()
             library: str | None = os.getenv("OASIS_STATION_SUPERVISOR")
             if library:
                 self.readiness = Readiness(
@@ -290,19 +295,55 @@ class StationService:
             return f"Qualified conductor state age {age_ns / 1_000_000:.3f} ms outside [0, 215)"
         return issue if counts is not None else self.manager.direct_issue()
 
+    def idle_intake(self) -> bool:
+        """First-stage evaluation only at latched idle, never during a drive."""
+        return bool(
+            self.inbox is not None
+            and self.inbox.remaining
+            and self.station.estop
+            and not self.station.leased
+            and not self.station.manual_owner
+            and not self.experiment.trace
+            and not self.manager.motor_duty_cycle
+        )
+
+    def receive_early(self) -> None:
+        # Executed by the owner. No command, electrical poll, timer advance
+        # or publication. Let an adjacent CameraInfo share the wake with
+        # one frame. Never wait for its pair or drain a backlog here.
+        inbox = self.inbox
+        if inbox is not None and inbox.remaining:
+            self.camera_tasks += 1
+            prior = inbox.count
+            rows = len(inbox.rows)
+            frames = len(inbox.receipts)
+            self._receive(inbox, 1, late=False)
+            if inbox.remaining and inbox.count > prior and len(inbox.rows) == rows:
+                self._receive(inbox, 1, late=False)
+            self.camera_events += len(inbox.receipts) - frames
+
     def views(self, *, late: bool = False) -> list[Row]:
-        rows: list[Row] = []
-        if not late:
-            self.receipts = []
-        for _ in range(16):
+        if late:
+            batch = station_frame.Inbox(receipts=self.receipts)
+        else:
+            batch = self.inbox or station_frame.Inbox()
+            if self.inbox is not None:
+                self.inbox = station_frame.Inbox()
+            self.receipts = batch.receipts
+        self._receive(batch, batch.remaining, late=late)
+        return batch.rows
+
+    def _receive(self, batch: station_frame.Inbox, limit: int, *, late: bool) -> None:
+        for _ in range(limit):
             try:
                 # Include per-edge optical evidence and the common registration
                 # key. Truncating a candidate list would invalidate the frame
                 packet: bytes = self.camera.recv(65537)
+                batch.count += 1
                 if len(packet) > 65536:
                     raise ValueError("Oversized Station observation")
                 received: int = time.time_ns()
-                row: Row | None = self.decode(packet, received, late)
+                row: Row | None = self.decode(packet, received, late, batch.receipts)
             except BlockingIOError:
                 break
             except (
@@ -315,7 +356,8 @@ class StationService:
             ):
                 # Isolate a damaged detector datagram from the writer
                 self.stream.caught_up = 0
-                rows.append(
+                batch.damaged = True
+                batch.rows.append(
                     {
                         "kind": "camera_fault",
                         "pipeline_valid": False,
@@ -324,10 +366,15 @@ class StationService:
                 )
                 break
             if row is not None:
-                rows.append(row)
-        return rows
+                batch.rows.append(row)
 
-    def decode(self, packet: bytes, received: int, late: bool) -> Row | None:
+    def decode(
+        self,
+        packet: bytes,
+        received: int,
+        late: bool,
+        receipts: list[Row] | None = None,
+    ) -> Row | None:
         msg: Row = json.loads(packet)
         if type(msg["source"]) is not int:
             raise ValueError("Invalid exposure clock")
@@ -411,7 +458,7 @@ class StationService:
                 bool((self.view.get("contact") or {}).get("s_m") is not None),
             )
         self.camera_timing = timing
-        self.receipts.append(msg)
+        (self.receipts if receipts is None else receipts).append(msg)
         return self.view
 
     def collect(self, state: Row, batch: Row) -> None:
@@ -895,6 +942,11 @@ class StationService:
                 and requests[0][0].keys() == {"action", "schedule", "sent"}
             ):
                 reply["schedule"] = trace.snapshot()
+                if self.inbox is not None:
+                    reply["schedule"]["camera_wake"] = [
+                        self.camera_tasks,
+                        self.camera_events,
+                    ]
                 if self.profile:
                     self.profile.begin()
                     reply["owner_cpu"] = self.profile.snapshot()
@@ -951,6 +1003,8 @@ class StationService:
                 except (OSError, ValueError, TypeError):
                     pass
 
+        if frames is not None and self.inbox is not None:
+            frames.arm_idle()
         if trace and not e.trace:
             trace.cycle(
                 entry_ns, entry, polled, viewed, counters(), self.view.get("ns", 0)
