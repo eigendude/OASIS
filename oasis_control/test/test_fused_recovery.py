@@ -213,7 +213,12 @@ def test_exact_reader_lives_across_origin_and_idle(
     graph = node.create_timer.call_args.args[1]
     receive = node.create_subscription.call_args.args[2]
     monkeypatch.setattr(station_velocity.time, "time_ns", lambda: START)
-    receive(Mock(data="not an exposure"), {})
+    assert node.create_subscription.call_args.kwargs["raw"] is True
+    assert node.create_subscription.call_args.args[3].depth == 64
+    decoder = Mock(side_effect=AssertionError("Decoded while idle"))
+    monkeypatch.setattr(station_velocity, "deserialize_message", decoder)
+    receive(b"not an exposure", {})
+    decoder.assert_not_called()
     assert not f.direct.fault
     f.direct.until = START + MS
     graph()
@@ -226,6 +231,37 @@ def test_exact_reader_lives_across_origin_and_idle(
     assert not f.direct.fault and not f.direct.single and not f.direct.rows
     assert node.create_subscription.call_count == 3
     node.destroy_subscription.assert_not_called()
+
+
+def test_exact_raw_qualification(monkeypatch: pytest.MonkeyPatch) -> None:
+    from .test_global_program import event
+
+    node = Mock()
+    fusion = Fusion()
+    station_velocity.subscribe(node, fusion)
+    receive = node.create_subscription.call_args.args[2]
+    exact = fusion.direct
+    exact.until = START + MS
+    clock = Mock(return_value=START)
+    monkeypatch.setattr(station_velocity.time, "time_ns", clock)
+    gid = {"implementation_identifier": "rmw_fastrtps_cpp", "data": TRACK}
+    info = {"publication_sequence_number": 14, "publisher_gid": gid}
+    decoder = Mock(return_value=Mock(data=event(START, 2, 0.1)))
+    monkeypatch.setattr(station_velocity, "deserialize_message", decoder)
+    receive(b"valid", info)
+    decoder.assert_called_once_with(b"valid", station_velocity.String)
+    assert exact.publisher == TRACK and not exact.fault
+    fix = exact.rows[2, START]
+    assert (fix.sequence, fix.received_ns) == (14, START)
+    clock.side_effect = [START, exact.until]
+    decoder.return_value = Mock(data=event(START, 4, 1.5))
+    receive(b"expired during conversion", info)
+    assert len(exact.rows) == 1
+    clock.side_effect = None
+    decoder.side_effect = RuntimeError("bad CDR")
+    receive(b"bad", info)
+    assert exact.fault == "Malformed optical evidence"
+    assert exact.snapshot(START) == {"fault": exact.fault}
 
 
 def test_owner_interval(monkeypatch: pytest.MonkeyPatch) -> None:

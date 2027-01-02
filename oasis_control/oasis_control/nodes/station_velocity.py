@@ -10,6 +10,7 @@ from collections.abc import Callable
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
+from rclpy.serialization import deserialize_message
 from rclpy.subscription import MessageInfo
 from std_msgs.msg import String
 
@@ -53,12 +54,20 @@ def subscribe(node: Node, join: Fusion, idle: Callable[[], bool] | None = None) 
     # Opt in only during departure or a bounded T0 operation
     evidence: str = "/oasis/boxcar/optical/evidence"
 
-    def exact(msg: String, info: MessageInfo) -> None:
+    def exact(payload: bytes, info: MessageInfo) -> None:
         if time.time_ns() >= join.direct.until:
+            return
+        try:
+            msg = deserialize_message(payload, String)
+        except (ValueError, RuntimeError, OverflowError):
+            join.direct.fault = "Malformed optical evidence"
+            return
+        receipt: int = time.time_ns()
+        if receipt >= join.direct.until:
             return
         join.direct.receive(
             msg.data,
-            time.time_ns(),
+            receipt,
             info.get("publication_sequence_number") or 0,
             writer_id(info.get("publisher_gid")),
         )
@@ -96,5 +105,6 @@ def subscribe(node: Node, join: Fusion, idle: Callable[[], bool] | None = None) 
         evidence,
         exact,
         QoSProfile(depth=64, reliability=ReliabilityPolicy.BEST_EFFORT),
+        raw=True,
     )
     node.create_timer(1.0, graph)

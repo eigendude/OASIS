@@ -1105,6 +1105,7 @@ def _install_rclpy_stub() -> None:
     rclpy_publisher_module: ModuleType = ModuleType("rclpy.publisher")
     rclpy_qos_module: ModuleType = ModuleType("rclpy.qos")
     rclpy_service_module: ModuleType = ModuleType("rclpy.service")
+    rclpy_serialization_module: ModuleType = ModuleType("rclpy.serialization")
     rclpy_subscription_module: ModuleType = ModuleType("rclpy.subscription")
     rclpy_task_module: ModuleType = ModuleType("rclpy.task")
     rclpy_time_module: ModuleType = ModuleType("rclpy.time")
@@ -1163,6 +1164,11 @@ def _install_rclpy_stub() -> None:
         "QoSReliabilityPolicy",
         _QoSReliabilityPolicy,
     )
+
+    def no_cdr(data: bytes, cls: type[Any]) -> Any:
+        raise RuntimeError("CDR requires a real ROS installation")
+
+    _set_module_attr(rclpy_serialization_module, "deserialize_message", no_cdr)
     _set_module_attr(rclpy_service_module, "Service", _Service)
     _set_module_attr(rclpy_subscription_module, "Subscription", _Subscription)
     _set_module_attr(rclpy_subscription_module, "MessageInfo", dict)
@@ -1176,6 +1182,7 @@ def _install_rclpy_stub() -> None:
     _set_module_attr(rclpy_module, "node", rclpy_node_module)
     _set_module_attr(rclpy_module, "publisher", rclpy_publisher_module)
     _set_module_attr(rclpy_module, "qos", rclpy_qos_module)
+    _set_module_attr(rclpy_module, "serialization", rclpy_serialization_module)
     _set_module_attr(rclpy_module, "service", rclpy_service_module)
     _set_module_attr(rclpy_module, "subscription", rclpy_subscription_module)
     _set_module_attr(rclpy_module, "task", rclpy_task_module)
@@ -1189,6 +1196,7 @@ def _install_rclpy_stub() -> None:
     _register_module("rclpy.node", rclpy_node_module)
     _register_module("rclpy.publisher", rclpy_publisher_module)
     _register_module("rclpy.qos", rclpy_qos_module)
+    _register_module("rclpy.serialization", rclpy_serialization_module)
     _register_module("rclpy.service", rclpy_service_module)
     _register_module("rclpy.subscription", rclpy_subscription_module)
     _register_module("rclpy.task", rclpy_task_module)

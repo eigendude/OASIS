@@ -336,7 +336,7 @@ def test_first_partial_lap(installation: Path) -> None:
     assert not op.first_partial()
 
 
-def test_exact_publisher_identity() -> None:
+def test_exact_publisher_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
     from unittest.mock import Mock
 
@@ -352,7 +352,11 @@ def test_exact_publisher_identity() -> None:
     join.direct.until = now + 10 * NS
     node.create_timer.call_args.args[1]()
     exact = node.create_subscription.call_args.args[2]
-    msg = Mock(data=event(now, 2, 0.92))
+    msg = b"serialized"
+    monkeypatch.setattr(
+        "oasis_control.nodes.station_velocity.deserialize_message",
+        Mock(return_value=Mock(data=event(now, 2, 0.92))),
+    )
     gid = {"implementation_identifier": "rmw_fastrtps_cpp", "data": b"a" * 16}
     exact(msg, {"publisher_gid": gid, "publication_sequence_number": 41})
     assert join.direct.snapshot(now)["publisher"] == (b"a" * 16).hex()
