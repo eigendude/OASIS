@@ -51,7 +51,8 @@ def test_singleton(
 
 
 @pytest.mark.parametrize(
-    "outcome", ["ok", "reject", "waiting", "inflight", "exception"]
+    "outcome",
+    ["ok", "reject", "waiting", "inflight", "exception", "missing", "silent", "wrong"],
 )
 def test_release_after_reply(outcome: str, monkeypatch: pytest.MonkeyPatch) -> None:
     import launch
@@ -67,6 +68,10 @@ def test_release_after_reply(outcome: str, monkeypatch: pytest.MonkeyPatch) -> N
     reply: MagicMock = client.call_async.return_value
     reply.result.return_value.success = outcome != "reject"
     reply.done.side_effect = [False, True] if outcome != "inflight" else [False, False]
+    reply.result.return_value.full_node_name = (
+        "/wrong" if outcome == "wrong" else "/oasis/node"
+    )
+    request: MagicMock = MagicMock(node_namespace="/oasis", node_name="node")
     executor: MagicMock = MagicMock()
     track: MagicMock = MagicMock()
     log: MagicMock = MagicMock()
@@ -79,7 +84,7 @@ def test_release_after_reply(outcome: str, monkeypatch: pytest.MonkeyPatch) -> N
     def wait(timeout_sec: float) -> bool:
         assert timeout_sec > 0
         context.is_shutdown = outcome == "waiting"
-        return not context.is_shutdown
+        return not context.is_shutdown and outcome != "missing"
 
     def spin(timeout_sec: float) -> None:
         assert timeout_sec > 0
@@ -91,6 +96,7 @@ def test_release_after_reply(outcome: str, monkeypatch: pytest.MonkeyPatch) -> N
     client.wait_for_service.side_effect = wait
     executor.return_value.__enter__.return_value.spin_once.side_effect = spin
     with (
+        patch("oasis_drivers.launch.station_loader.monotonic") as clock,
         patch.object(
             launch,
             "logging",
@@ -103,13 +109,21 @@ def test_release_after_reply(outcome: str, monkeypatch: pytest.MonkeyPatch) -> N
             sys.modules,
             {
                 "launch.logging": launch.logging,
+                "launch.events": MagicMock(),
                 "composition_interfaces.srv": MagicMock(),
-                "launch_ros.actions.load_composable_nodes": MagicMock(),
+                "launch_ros.actions.load_composable_nodes": MagicMock(
+                    get_composable_node_load_request=MagicMock(return_value=request)
+                ),
                 "launch_ros.utilities": MagicMock(add_node_name=track),
                 "rclpy.executors": MagicMock(SingleThreadedExecutor=executor),
             },
         ),
     ):
+        clock.return_value = 1.0
+        if outcome == "missing":
+            clock.side_effect = [0.0, 1.0, 25.0]
+        if outcome == "silent":
+            clock.side_effect = [0.0, 1.0, 2.0, 25.0]
         create.return_value.__enter__.return_value = node
         load_once(context, container, MagicMock())
         assert os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "SUBNET"
@@ -118,15 +132,19 @@ def test_release_after_reply(outcome: str, monkeypatch: pytest.MonkeyPatch) -> N
         worker: Callable[[], None] = (
             context.asyncio_loop.run_in_executor.call_args.args[1]
         )
-        if outcome == "exception":
-            with pytest.raises(RuntimeError, match="wait set"):
+        fault: bool = outcome in ("exception", "missing", "silent", "reject", "wrong")
+        if fault:
+            with pytest.raises((RuntimeError, TimeoutError)):
                 worker()
         else:
             worker()
-        assert client.call_async.call_count == int(outcome != "waiting")
-        assert reply.cancel.called == (outcome == "inflight")
+        assert client.call_async.call_count == int(
+            outcome not in ("waiting", "missing")
+        )
+        assert reply.cancel.called == (outcome in ("inflight", "silent"))
         assert track.called == (outcome == "ok")
-        assert log.error.called == (outcome == "reject")
+        assert log.error.called == fault
+        assert context.asyncio_loop.call_soon_threadsafe.called == fault
         create.return_value.__exit__.assert_called_once()
         executor.return_value.__exit__.assert_called_once()
         ros.try_shutdown.assert_called_once()
