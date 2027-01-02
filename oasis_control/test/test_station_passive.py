@@ -206,3 +206,72 @@ def test_conductor_shares_one_adc_reader(monkeypatch: pytest.MonkeyPatch) -> Non
     assert modes[1:4] == [HelipadMode.LANDED, HelipadMode.LANDED, HelipadMode.GUIDANCE]
     assert pad._sensor_voltage == 5.0
     assert not station.join and not station.traction_alarm
+
+
+@pytest.mark.parametrize("delayed", ["direct", "endpoint", "recording", "observer"])
+@pytest.mark.parametrize("elapsed", [214_999_999, 215_000_000, 215_000_001])
+def test_status_after_discovery(
+    monkeypatch: pytest.MonkeyPatch, delayed: str, elapsed: int
+) -> None:
+    """A status snapshot must include the time spent checking graph ownership."""
+    from unittest.mock import PropertyMock
+
+    clock: MagicMock = MagicMock()
+    monkeypatch.setattr("oasis_control.nodes.station_service.time", clock)
+    start: int = 94_642_000_000_000
+    wall: int = 100_000_000_000
+
+    def advance(ns: int) -> None:
+        clock.monotonic_ns.return_value = start + ns
+        clock.monotonic.return_value = (start + ns) / 1e9
+        clock.time_ns.return_value = wall + ns
+        clock.time.return_value = (wall + ns) / 1e9
+
+    def direct() -> None:
+        if delayed == "direct":
+            advance(elapsed)
+
+    def endpoint() -> bool:
+        if delayed == "endpoint":
+            advance(elapsed)
+        return True
+
+    def recording(now: float) -> bool:
+        if delayed == "recording":
+            advance(elapsed)
+        return True
+
+    advance(0)
+    service: Any = StationService.__new__(StationService)
+    manager: MagicMock = MagicMock()
+    service.manager = manager
+    manager.feeder_sample = None
+    manager.traction_sample = (wall / 1e9, 0.0)
+    manager.join = None
+    manager.direct_issue.side_effect = direct
+    manager.sources_ready.side_effect = recording
+    sole: PropertyMock = PropertyMock(side_effect=endpoint)
+    type(manager).single_writer = sole
+    service.state_time_ns = start
+    service.station = MagicMock()
+    service.experiment = MagicMock(trace=True, ordinary=False)
+    service.info = MagicMock(caught_up=wall)
+    service.stream = MagicMock(caught_up=0)
+    service.diagnostics = MagicMock()
+    service.observer = MagicMock()
+    if delayed == "observer":
+        service.observer.is_alive.side_effect = lambda: advance(elapsed)
+    service.fusion = MagicMock()
+    service.camera_timing = {}
+    service.view = {"ns": wall}
+    service.worker = None
+    result: dict[str, Any] = service.status()
+    expected: bool = elapsed < 215_000_000
+    for key in ("electrical_ready", "recording_ready", "sources_ready"):
+        assert result[key] is expected
+    assert (result["electrical_issue"] is None) == expected
+    assert result["adc_age"] == pytest.approx(elapsed / 1e9)
+    assert result["camera_age"] == elapsed / 1e9
+    manager.direct_issue.assert_called_once_with()
+    sole.assert_called_once_with()
+    assert manager.sources_ready.call_count == int(delayed != "direct" or expected)

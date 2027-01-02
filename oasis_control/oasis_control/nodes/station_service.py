@@ -335,8 +335,13 @@ class StationService:
     def electrical_issue(self, audit: Row | None = None) -> str | None:
         """Use the very counts that decided readiness, never resample them."""
         counts: Row | None = {} if audit is not None else None
-        issue: str | None = None
-        if counts is not None:
+        if counts is None:
+            # Keep the fast rejection before any graph calls.
+            expired: str | None = self.publication_issue(time.monotonic_ns())
+            if expired:
+                return expired
+            issue: str | None = self.manager.direct_issue()
+        else:
             issue = self.manager.direct_issue(counts)
         # Compare on the source clock. Subtracting binary64 uptime values
         # can admit a publication exactly at the excluded 215 ms boundary.
@@ -350,11 +355,15 @@ class StationService:
                 age_s=age_ns / 1_000_000_000 if self.state_time_ns else None,
                 limit_s=PUBLICATION_LIMIT,
             )
+        return self.publication_issue(now_ns) or issue
+
+    def publication_issue(self, now_ns: int) -> str | None:
+        age_ns: int = now_ns - self.state_time_ns
         if not self.state_time_ns or not 0 <= age_ns < PUBLICATION_LIMIT_NS:
             if not self.state_time_ns:
                 return "No qualified conductor state publication"
             return f"Qualified conductor state age {age_ns / 1_000_000:.3f} ms outside [0, 215)"
-        return issue if counts is not None else self.manager.direct_issue()
+        return None
 
     def idle_intake(self) -> bool:
         """First-stage evaluation only at latched idle, never during a drive."""
@@ -602,16 +611,12 @@ class StationService:
     def status(self, audit: Row | None = None) -> Row:
         m: StationManager = self.manager
         s: StationInput = self.station
-        now: float = time.time()
         r = m.join.latest if m.join else None
         support: Row = (m.join.support if m.join else None) or {}
         feed = m.feeder_sample
         issue: str | None = self.electrical_issue(audit)
         electrical: bool = issue is None
-        checked: int = time.time_ns()
-        if audit is not None:
-            audit["checked_ns"] = checked
-        return {
+        result: Row = {
             "operation_version": 3,
             "diagnostics": {
                 "dropped": self.diagnostics.dropped,
@@ -620,14 +625,11 @@ class StationService:
             },
             "resident_available": bool(self.worker and self.worker.is_alive()),
             "stop_channel": s.channel.status() if s.channel else None,
-            "electrical_ready": electrical,
             "recording_ready": (
                 electrical and m.sources_ready(time.monotonic())
                 if self.experiment.trace and not self.experiment.ordinary
                 else None
             ),
-            "sources_ready": electrical and advancing(self.info.caught_up, checked),
-            "electrical_issue": issue,
             "phase": "idle",
             "fused": self.fusion.snapshot(),
             "last_fusion_conflict": self.fusion.last_conflict,
@@ -657,21 +659,36 @@ class StationService:
                 else None
             ),
             "camera_timing": self.camera_timing,
-            "adc_age": now - m.traction_sample[0] if m.traction_sample else None,
             "missed_batches": m.join.missed if m.join else None,
-            "feed_age": now - feed[0] if feed else None,
             "feed": asdict(feed[1]) if feed else None,
             "ff": [m.motor_ff1_count, m.motor_ff2_count],
             "fault": "Station alarm" if m.traction_alarm else "",
-            "camera_age": (
-                (time.time_ns() - self.view["ns"]) / 1e9 if self.view else None
-            ),
             "view": self.view,
             "observer": self.observer.is_alive(),
             "camera_progress_ns": self.stream.caught_up,
             "camera_info_progress_ns": self.info.caught_up,
             "pending": False,
         }
+        # Graph, supervisor and worker checks may block. Seal ages after all
+        # of them. A later clock read may withdraw readiness, never renew it.
+        checked: int = time.time_ns()
+        now: float = checked / 1_000_000_000
+        if audit is not None:
+            audit["checked_ns"] = checked
+        if electrical:
+            issue = self.publication_issue(time.monotonic_ns())
+            electrical = issue is None
+        if not electrical and result["recording_ready"] is not None:
+            result["recording_ready"] = False
+        result.update(
+            electrical_ready=electrical,
+            electrical_issue=issue,
+            sources_ready=electrical and advancing(self.info.caught_up, checked),
+            adc_age=now - m.traction_sample[0] if m.traction_sample else None,
+            feed_age=now - feed[0] if feed else None,
+            camera_age=(checked - self.view["ns"]) / 1e9 if self.view else None,
+        )
+        return result
 
     def tick(self) -> None:
         if self.profile:
