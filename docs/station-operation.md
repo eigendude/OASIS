@@ -1080,7 +1080,7 @@ Keep the currently working control release as verified fallback.
 Under Station maintenance procedures, install the same digest files at
 `$OASIS_STATION_DIR/plans/<sha256>.json`, private directory, mode 0400,
 no symlinks or overwrites. Verify identical existing files. Use the
-management wrapper and `replace.sh control RELEASE FALLBACK` for a
+management wrapper and [sealed control transaction](motor-pwm.md#station-software-replacement) for a
 separately authorized activation. Preserve the live directory, stop file,
 accounting and split services. Verify the running child, sole endpoint,
 neutral, B state and continuously fresh electrical and camera observations.

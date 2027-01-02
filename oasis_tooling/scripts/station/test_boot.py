@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2026 Garrett Brown
+#  Copyright (C) 2026-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -40,6 +40,13 @@ class BootTest(unittest.TestCase):
 
             # A failed preparation cannot fall through to an ordinary open.
             # Even during startup, a second invocation cannot repeat the bind
+            with patch.object(Path, "lstat"):
+                query.side_effect = [b"0", b"starting"]
+                with self.assertRaisesRegex(RuntimeError, "interrupted Station"):
+                    boot.boot()
+            claim.assert_not_called()
+            bind.assert_not_called()
+            port.assert_not_called()
             query.side_effect = [b"0", b"starting"] * 2
             claim.side_effect = [None, FileExistsError]
             with self.assertRaises(OSError):

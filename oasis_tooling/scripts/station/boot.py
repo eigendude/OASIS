@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2026 Garrett Brown
+#  Copyright (C) 2026-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -115,6 +115,16 @@ def boot() -> None:
     )
     if stored.strip() != b"0" or state.strip() != b"starting":
         raise RuntimeError("missing retained Uno outside system startup")
+    # Never cold-open into a partly switched Station. The descriptor cannot
+    # cross a boot. Missing permission to inspect the journal must also fail.
+    if station:
+        pending: Path = Path("/home/ubuntu/.local/state/oasis/station-incomplete")
+        try:
+            pending.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise RuntimeError("interrupted Station outage requires recovery")
     Path("/run/oasis-uno-started").touch(exist_ok=False)
     if station:
         suppress_dtr()

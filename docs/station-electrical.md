@@ -130,8 +130,8 @@ archive with REVISION and SOURCE.sha256 or a clean checkout on Station.
 The station tooling's stage.sh takes a fresh directory, calibration source
 and compatible PyAV directory. Check SHA256SUMS and loaded libraries,
 exercise test_station_modes and test_experiment with installed imports
-and stub ROS outputs, then use replace.sh control with new and fallback
-absolute paths. Preserve the live bridge and PID 1 descriptor. Inspect
+and stub ROS outputs, then stage the [control transaction](motor-pwm.md#station-software-replacement)
+with the verified inverse. Preserve the live bridge and PID 1 descriptor. Inspect
 systemd children, the active environment, single endpoints, current
 feedback, HUD, camera and both meters. After a shared supply shutdown
 repeat these checks on the new boot, including meter readback and stable

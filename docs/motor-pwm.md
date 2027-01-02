@@ -54,8 +54,53 @@ The independent Uno inhibit still bounds lost renewals.
 
 ## Station software replacement
 
+Use one [planned outage](../oasis_tooling/scripts/station/replace.sh)
+for compatible changes. Build off Station and stage the complete versioned
+payload, exact inverse and independent verifier before dispatch. The
+management host runs the marked command on Station once. Run
+`replace.sh install ID KIT_SHA GUARD_SHA all` and retrieve
+`replace.sh status ID` for the same transaction, even after disconnect.
+The install and uninstall fleet entry points route Station to this transaction.
+Do not mix separate package edits or service substitutions into a live job.
+
+* Create a fresh 32-digit lowercase hex ID under
+  `~/.local/state/oasis/2l27/` with private mode 0700. Stage only flat
+  `kit/` and `guard/` directories. Each has an exact SHA256SUMS manifest
+  including every other file. Pin both manifest digests out of band.
+  Copy transaction.sh and guardian.sh into guard as transaction.sh and
+  entry.sh. Provide action and scope and reviewed monitor.sh and check.sh.
+  Copy outage.sh into kit. For preinstalled releases use dropins.sh as
+  kit/entry.sh with matched forward.ROLE and inverse.ROLE. A replacement
+  adapter must support prepare and install, including idempotent inverse.
+* List affected roles one per line in kit/plan. Stop control before bridge,
+  camera and telemetry. Account for shutdown propagation. Station's GPU
+  unit is PartOf telemetry. Keep both running when neither changes.
+  Start telemetry and any affected GPU monitor before bridge, then control,
+  then camera after reader readiness. Preserve boot dependencies, operator
+  stops, persistent B and single-writer ownership.
+* Both guard programs receive ID and direction. The monitor stays alive
+  through postflight. The checker receives the phase and optional role
+  from outage.sh. Bind fresh evidence to the guardian, release, boot and
+  service invocations. Require independent traction inhibition through the
+  entire outage, including [physical feed separation](station-traction.md#routine-lego-feed-connectors)
+  when control or electrical supervision goes offline. Intentional gaps
+  grant no measurement credit. Verify original clocks, zero and fresh
+  service evidence on restoration. Emit the postflight receipt on stdout.
+* The single-use claim expires after 30 s before local dispatch. The
+  detached systemd guardian bounds the forward and inverse phases at
+  145 and 130 s including drain. Start service qualification on actual
+  readiness. Keep the operational deadlines. A restoration is a failed
+  upgrade. Keep an unresolved station-incomplete marker and verify the
+  stopped or active predecessor before a new inverse-only recover ID.
+  Include the interrupted local-claim as guard/recover with the exact
+  plan and paired files. Do not proceed over another active guardian.
+  An interrupted cold boot cannot recover the fd and needs a separate
+  inhibited recovery. No terminal result releases B or authorizes motion.
+* Rehearse with test_transaction.sh on disconnected Linux and review
+  the actual adapters separately. The shell fixtures never touch hardware.
+
 While the operating system and USB device remain up, one duplicated
-open file description spans exit, install, restart, automatic retry and
+open file description spans exit, install, restart and
 rollback. PID 1 never reads or writes. A multi-user target dependency keeps
 the stopped unit loaded. Preserve both the store and the dependency.
 During migration only, validate the running owner, by-id device, serial

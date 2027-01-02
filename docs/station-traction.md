@@ -202,7 +202,9 @@ connector rating nor a substitute for independent measurement.
 ### Maintenance boundaries
 
 * For ordinary warm software replacement use [descriptor retention](motor-pwm.md#station-software-replacement).
-  Keep the existing isolation state. No plug handling, firmware or reset.
+  Preserve independent inhibition. For an outage that removes software
+  protection, verify both feed breaks beforehand and maintain them through
+  restoration. No firmware or reset. Do not handle plugs during a switch.
 * For cold USB recovery, firmware work or electrical bench testing with
   logic power only, stop, secure the train, switch off and disconnect the adapter
   from its source. Separate the **common DC barrel** and disconnect **all**

@@ -1,7 +1,7 @@
 #!/bin/bash
 ################################################################################
 #
-#  Copyright (C) 2022-2026 Garrett Brown
+#  Copyright (C) 2022-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -21,15 +21,14 @@ set -o nounset
 # Get the absolute path to this script
 SCRIPT_DIR="$(cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd -P)"
 
+# Station owns a planned outage, including verification and recovery.
+# Never fall through to the fleet-wide edit loop on a missing release.
+if [[ $(hostname -s) == station ]]; then
+  exec /bin/bash "$SCRIPT_DIR/station/replace.sh" uninstall "$@"
+fi
+
 # Import OASIS paths and config
 source "${SCRIPT_DIR}/env_oasis.sh"
-
-# Use the same local lock as the Station release switch
-if [[ $(hostname -s) == station ]]; then
-  mkdir -p "$HOME/.local/state/oasis"
-  exec 9>"$HOME/.local/state/oasis/station.lock"
-  flock -n 9
-fi
 
 # Directory where systemd services are installed
 SYSTEMD_SERVICE_DIRECTORY="/etc/systemd/system/"
