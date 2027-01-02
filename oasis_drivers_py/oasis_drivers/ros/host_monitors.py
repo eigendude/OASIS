@@ -10,7 +10,10 @@
 
 """Independent timer callbacks sharing a single host discovery participant."""
 
+import logging
 import signal
+import time
+from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -22,9 +25,42 @@ from oasis_drivers.nodes.agent_monitor_node import AgentMonitorNode
 from oasis_drivers.nodes.system_monitor_node import SystemMonitorNode
 
 
-def spin_monitors(args: list[str] | None) -> None:
-    """Propagate either node's failure to the existing launch respawn policy."""
+def _serve(
+    make: Callable[[], AgentMonitorNode | SystemMonitorNode],
+    stopping: Callable[[], bool],
+) -> None:
+    """Restart a failed callback loop without interrupting the other node."""
     from rclpy.executors import SingleThreadedExecutor
+
+    while not stopping() and rclpy.ok():
+        with ExitStack() as cleanup:
+            monitor: AgentMonitorNode | SystemMonitorNode = make()
+            cleanup.callback(monitor.destroy_node)
+            executor: SingleThreadedExecutor = SingleThreadedExecutor()
+            cleanup.callback(executor.shutdown)
+            executor.add_node(monitor)
+            try:
+                while not stopping() and rclpy.ok():
+                    executor.spin_once(timeout_sec=0.5)
+                return
+            except MemoryError:
+                raise
+            except Exception:
+                if stopping() or not rclpy.ok():
+                    raise
+                logging.exception(
+                    "Restarting %s after spin failure", monitor.get_name()
+                )
+
+        # Match the launch respawn delay. Check for signals while waiting.
+        for _ in range(6):
+            if stopping() or not rclpy.ok():
+                return
+            time.sleep(0.5)
+
+
+def spin_monitors(args: list[str] | None) -> None:
+    """Leave construction and shared failures to the existing launch respawn policy."""
     from rclpy.signals import SignalHandlerOptions
 
     stopping: bool = False
@@ -38,29 +74,14 @@ def spin_monitors(args: list[str] | None) -> None:
             cleanup.callback(signal.signal, sig, signal.signal(sig, stop))
         rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
         cleanup.callback(rclpy.try_shutdown)
-        agent: AgentMonitorNode = AgentMonitorNode()
-        cleanup.callback(agent.destroy_node)
-        monitor: SystemMonitorNode = SystemMonitorNode()
-        cleanup.callback(monitor.stop)
-        # Let each spin finish before destroying its wait set. A slow
-        # Screen query must not serialize the other node's telemetry.
-        activity: SingleThreadedExecutor = SingleThreadedExecutor()
-        cleanup.callback(activity.shutdown)
-        telemetry: SingleThreadedExecutor = SingleThreadedExecutor()
-        cleanup.callback(telemetry.shutdown)
-        activity.add_node(agent)
-        telemetry.add_node(monitor)
-
-        def poll_activity() -> None:
-            while not stopping and rclpy.ok():
-                # Check shutdown at the faster monitor period (seconds)
-                activity.spin_once(timeout_sec=0.5)
-
+        # Join before tearing down the shared context. The worker owns its
+        # wait set, timers and node throughout each incarnation.
         with ThreadPoolExecutor(max_workers=1) as worker:
-            task: Future[None] = worker.submit(poll_activity)
+            task: Future[None] = worker.submit(
+                _serve, AgentMonitorNode, lambda: stopping
+            )
             try:
-                while not stopping and not task.done() and rclpy.ok():
-                    telemetry.spin_once(timeout_sec=0.5)
+                _serve(SystemMonitorNode, lambda: stopping or task.done())
             finally:
                 stopping = True
             task.result()
