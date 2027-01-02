@@ -15,6 +15,7 @@ from typing import Literal
 from typing import Optional
 
 from ament_index_python import get_package_share_directory
+from launch.actions import OpaqueFunction
 from launch.actions import Shutdown
 from launch.launch_description import LaunchDescription
 from launch_ros.actions import ComposableNodeContainer
@@ -26,9 +27,12 @@ from oasis_drivers.hardware.config import AvFoundationConfig
 from oasis_drivers.hardware.config import CameraConfig
 from oasis_drivers.hardware.kinect import kinect_opencl_device
 from oasis_drivers.launch.fastdds import kinect_environment
+from oasis_drivers.launch.station_loader import compact_container
+from oasis_drivers.launch.station_loader import load_once
 from oasis_drivers.ros.discovery import DiscoveryRole
 from oasis_drivers.ros.discovery import discovery_env
 from oasis_home.utils.smarthome_config import SmarthomeConfig
+
 
 ################################################################################
 # Smarthome parameters
@@ -170,11 +174,20 @@ class DriverDescriptions:
         # Disable debug logging for ACS37800 power meter driver
         effective_log_levels.append(f"{ROS_NAMESPACE}.power_meter_{host_id}:=info")
 
+        compact: bool = compact_container(host_id)
+        if compact and len(composable_nodes) != 1:
+            raise ValueError("Compact Station launch requires one component")
+
         container_arguments: list[str] = ["--executor-type", "multi-threaded"]
         if effective_log_levels:
             container_arguments.append("--ros-args")
             for configured_log_level in effective_log_levels:
                 container_arguments.extend(["--log-level", configured_log_level])
+
+        if compact:
+            # One worker each for manager and component default groups.
+            # Capture, acquisition and publication own separate threads.
+            container_arguments.extend(["-p", "thread_num:=2"])
 
         environment: dict[str, str] = {
             "RCUTILS_CONSOLE_OUTPUT_FORMAT": COMPONENT_CONSOLE_OUTPUT_FORMAT,
@@ -198,9 +211,15 @@ class DriverDescriptions:
             prefix=launch_prefix,
             arguments=container_arguments,
             additional_env=environment,
-            composable_node_descriptions=composable_nodes,
+            composable_node_descriptions=[] if compact else composable_nodes,
         )
         ld.add_action(driver_container)
+        if compact:
+            ld.add_action(
+                OpaqueFunction(
+                    function=load_once, args=[driver_container, composable_nodes[0]]
+                )
+            )
 
     @staticmethod
     def add_host_monitors(ld: LaunchDescription, host_id: str) -> None:

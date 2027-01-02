@@ -21,6 +21,7 @@ from oasis_drivers.hardware.hosts import get_host_hardware_config
 from oasis_drivers.launch.driver_descriptions import DriverDescriptions as Drivers
 from oasis_drivers.launch.driver_nodes import DriverNodes
 from oasis_drivers.launch.fastdds import configure as configure_fastdds
+from oasis_drivers.launch.station_loader import compact_container
 from oasis_drivers.launch.station_loader import local_loader
 from oasis_drivers.ros.discovery import LOCAL_LOADER_HOSTS
 from oasis_home.utils.smarthome_config import SmarthomeConfig
@@ -39,7 +40,7 @@ def generate_launch_description() -> LaunchDescription:
     ld: LaunchDescription = LaunchDescription()
     composable_nodes: list[ComposableNode] = []
 
-    if config.HOST_ID in LOCAL_LOADER_HOSTS:
+    if config.HOST_ID in LOCAL_LOADER_HOSTS and not compact_container(config.HOST_ID):
         ld.add_action(OpaqueFunction(function=local_loader))
 
     Drivers.add_host_monitors(ld, config.HOST_ID)

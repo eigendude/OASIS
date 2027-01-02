@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2026 Garrett Brown
+#  Copyright (C) 2026-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -19,6 +19,7 @@ from oasis_drivers.hardware.config import HostHardwareConfig
 from oasis_drivers.hardware.hosts import get_host_hardware_config
 from oasis_drivers.launch.driver_nodes import DriverNodes
 from oasis_drivers.launch.fastdds import configure as configure_fastdds
+from oasis_drivers.launch.station_loader import compact_container
 from oasis_drivers.launch.station_loader import local_loader
 from oasis_home.utils.smarthome_config import SmarthomeConfig
 
@@ -35,7 +36,8 @@ def generate_launch_description() -> LaunchDescription:
     ld: LaunchDescription = LaunchDescription()
     role: str = os.environ["OASIS_STATION_DRIVER"]
     if role == "camera":
-        ld.add_action(OpaqueFunction(function=local_loader))
+        if not compact_container(config.HOST_ID):
+            ld.add_action(OpaqueFunction(function=local_loader))
         DriverNodes.add_cameras(ld, config, hardware)
         if os.environ.get("WATCHDOG_USEC"):
             ld.add_action(
