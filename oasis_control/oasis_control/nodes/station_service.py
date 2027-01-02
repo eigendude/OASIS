@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2026 Garrett Brown
+#  Copyright (C) 2026-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -31,6 +31,7 @@ from oasis_control.nodes import station_frame
 from oasis_control.nodes.station_capture import observe
 from oasis_control.nodes.station_experiment import Experiment
 from oasis_control.train import cruise
+from oasis_control.train.cpu_timing import OwnerProfile
 from oasis_control.train.experiment import LEASE_NS
 from oasis_control.train.failures import Cleanup
 from oasis_control.train.fused import Fusion
@@ -115,6 +116,8 @@ PUBLICATION_LIMIT: float = PUBLICATION_LIMIT_NS / 1_000_000_000
 
 
 class StationService:
+    profile: OwnerProfile | None = None
+
     def __init__(
         self, station: StationInput, manager: StationManager, root: Path
     ) -> None:
@@ -197,6 +200,26 @@ class StationService:
                 bind(self.allowed, observer=False)
             if os.environ.get("OASIS_STATION_TIMING") == "1":
                 self.schedule = Schedule()
+                if os.getenv("OASIS_STATION_CPU_TIMING") == "1":
+                    self.profile = OwnerProfile(
+                        {
+                            "adc": manager._scan,
+                            "timer": manager._timer_receipt,
+                            "meter": manager._meter,
+                            "inputs": station.poll_inputs,
+                            "button": station._read_input,
+                            "scan": station._read_scan,
+                            "timeout": station.check_command_timeout,
+                            "estimate": self.fusion.estimate,
+                            "support": self.fusion.status,
+                            "direct": self.fusion.direct.receive,
+                            "publish": getattr(manager._node, "_publish_state"),
+                            "graph": manager._node.count_publishers,
+                            "counts": manager.direct_issue,
+                            "single": manager._sole_publisher,
+                            "status": self.status,
+                        }
+                    )
 
     def wake_owner(self) -> None:
         # EventsExecutor has no guard conditions. Wake a sleeping executor
@@ -543,6 +566,8 @@ class StationService:
         }
 
     def tick(self) -> None:
+        if self.profile:
+            self.profile.checkpoint(self.station.estop and not self.experiment.trace)
         try:
             self.update()
         except BaseException:
@@ -553,6 +578,11 @@ class StationService:
                 self.station.release()
             cleanup.finish()
             raise
+        finally:
+            if self.profile:
+                self.profile.checkpoint(
+                    self.station.estop and not self.experiment.trace
+                )
 
     def update(self) -> None:
         cpu: int = time.thread_time_ns()
@@ -865,6 +895,9 @@ class StationService:
                 and requests[0][0].keys() == {"action", "schedule", "sent"}
             ):
                 reply["schedule"] = trace.snapshot()
+                if self.profile:
+                    self.profile.begin()
+                    reply["owner_cpu"] = self.profile.snapshot()
             if (
                 trace
                 and not e.trace
@@ -971,6 +1004,8 @@ class StationService:
         if self.worker:
             self.worker.terminate()
             self.worker.join(2)
+        if self.profile:
+            self.profile.close()
         if self.timing:
             self.timing.close()
         self.diagnostics.close()

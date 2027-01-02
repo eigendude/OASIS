@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2022-2026 Garrett Brown
+#  Copyright (C) 2022-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -17,7 +17,7 @@ import math
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import fields
 from typing import Optional
 
 import rclpy.client
@@ -42,6 +42,7 @@ from oasis_control.measurement.support import Branches
 from oasis_control.measurement.support import Reading
 from oasis_control.measurement.support import Row
 from oasis_control.measurement.uno import Conversion
+from oasis_control.measurement.uno import RailUncertainty
 from oasis_control.ros.configuration import apply_setting
 from oasis_control.train.diagnostics import Diagnostics
 from oasis_control.train.observations import Feed
@@ -151,6 +152,10 @@ PUBLISH_TRACTION_POWER = "traction_power/v3"
 # At 25 Hz the previous poll budget covers a full 250 ms feedback lease
 # plus three scans. Station's middleware default retains only one scan.
 SCAN_DEPTH: int = 10
+
+# Only scalar values cross the ROS boundary. Keep the field list in sync
+# with the dataclass without deep-copying a dictionary on every scan.
+_UNCERTAINTY_FIELDS = tuple(f.name for f in fields(RailUncertainty))
 
 
 def _scan_qos() -> rclpy.qos.QoSProfile:
@@ -830,7 +835,8 @@ class StationManager:
             msg.header.stamp.nanosec = rail.snapshot[1] * 1000
             msg.rail_v = rail.volts
             msg.supply_v = math.nan if rail.supply_v is None else rail.supply_v
-            for name, value in asdict(rail.uncertainty).items():
+            for name in _UNCERTAINTY_FIELDS:
+                value = getattr(rail.uncertainty, name)
                 setattr(msg, name, math.nan if value is None else value)
             self._uncertainty_pub.publish(msg)
             self.last_uncertainty = time.monotonic()
