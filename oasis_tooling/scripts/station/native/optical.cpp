@@ -17,16 +17,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #ifdef __linux__
-#include <cerrno>
-#include <csignal>
-#include <limits>
-
-#include <fcntl.h>
-#include <linux/futex.h>
-#include <poll.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
+#include "ring_reader.hpp"
 #endif
 
 namespace station
@@ -42,75 +33,41 @@ int run(Worker& w,
 )
 {
   int fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
-  struct stat st{};
-  if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
-      st.st_size != sizeof(Ring))
+  if (fd < 0)
     return 2;
-  void* p = mmap(nullptr, sizeof(Ring), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  close(fd);
-  if (p == MAP_FAILED)
-    return 3;
-  auto& ring = *static_cast<Ring*>(p);
-  // A control-group SIGINT can kill the former reader while capture
-  // continues. Reclaim only a demonstrably dead PID with a successful
-  // CAS. An inaccessible or reused PID is still busy.
-  auto owner = ring.reader.load();
-  if (ring.version != Ring::magic || owner < 0 || owner > std::numeric_limits<pid_t>::max() ||
-      (owner && (kill(static_cast<pid_t>(owner), 0) == 0 || errno != ESRCH)) ||
-      !ring.reader.compare_exchange_strong(owner, getpid()))
-  {
-    munmap(p, sizeof(Ring));
-    return 4;
-  }
-  if (owner)
-  {
-    for (auto& slot : ring.slots)
-    {
-      int abandoned = 3;
-      slot.state.compare_exchange_strong(abandoned, 0);
-    }
-  }
-  auto start = ns();
-  int64_t initial = ring.ordinal, drop = ring.dropped, bad = ring.failed, skipped = 0;
-  auto parent = getppid();
-  pollfd link{w.observer, POLLIN, 0};
-  while (!ring.closed && ns() < end)
-  {
-    // A parent crash must release the single-reader slot.
-    if (w.observer >= 0 && (getppid() != parent || poll(&link, 1, 0) != 0))
-      break;
-    int wake = ring.wake;
-    int64_t wait_ns = 50000000;
-    if (auto* slot = ring.take(w.last, ns(), wait_ns))
-    {
-      auto notice = ns();
+  int rc = readRing(fd, 0,
+                    [&](Ring& ring)
+                    {
+                      auto start = ns();
+                      int64_t initial = ring.ordinal, drop = ring.dropped, bad = ring.failed,
+                              skipped = 0;
+                      auto parent = getppid();
+                      while (auto* slot = waitForSlot(ring, w.last, end, w.observer, parent))
+                      {
+                        auto notice = ns();
 #ifdef STATION_PRIVATE_ATTACHMENT
-      if (binding && slot->image.e.ready_ns >= start)
-      {
-        optional::submit(w, *slot, notice, &ring, *binding);
-        continue;
-      }
+                        if (binding && slot->image.e.ready_ns >= start)
+                        {
+                          optional::submit(w, *slot, notice, &ring, *binding);
+                          continue;
+                        }
 #endif
-      if (slot->image.e.ready_ns < start)
-        ++skipped;
-      else
-        w.process(slot->image, notice, &ring);
-      slot->state = 0;
-    }
-    else
-    {
-      timespec limit{0, static_cast<long>(wait_ns)};
-      syscall(SYS_futex, &ring.wake, FUTEX_WAIT, wake, &limit, nullptr, 0);
-    }
-  }
-  auto gaps = ring.dropped - drop, fail = ring.failed - bad;
-  std::cout << "generation " << ring.generation << " initial " << initial << " final "
-            << ring.ordinal << " dropped " << gaps << " failed " << fail << " startup " << skipped
-            << " closed " << ring.closed << '\n';
-  int result = ring.closed || gaps || fail || !w.count ? 5 : 0;
-  ring.reader = 0;
-  munmap(p, sizeof(Ring));
-  return result;
+                        if (slot->image.e.ready_ns < start)
+                          ++skipped;
+                        else
+                          w.process(slot->image, notice, &ring);
+                        slot->state = 0;
+                      }
+                      auto gaps = ring.dropped - drop, fail = ring.failed - bad;
+                      std::cout << "generation " << ring.generation << " initial " << initial
+                                << " final " << ring.ordinal << " dropped " << gaps << " failed "
+                                << fail << " startup " << skipped << " closed " << ring.closed
+                                << '\n';
+                      int result = ring.closed || gaps || fail || !w.count ? 5 : 0;
+                      return result;
+                    });
+  close(fd);
+  return rc;
 }
 #endif
 } // namespace station

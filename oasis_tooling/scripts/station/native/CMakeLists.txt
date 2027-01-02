@@ -60,3 +60,13 @@ target_link_libraries(station-electrical-test PRIVATE station_electrical Threads
 add_test(NAME station-electrical-test COMMAND station-electrical-test)
 add_executable(station-timing timing.cpp)
 target_link_libraries(station-timing PRIVATE station_supervisor)
+
+option(STATION_PLANE_SHADOW "Build the isolated Linux I420 callback reader" OFF)
+if(STATION_PLANE_SHADOW AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_library(station_plane_source SHARED plane_source.cpp)
+  target_compile_options(station_plane_source PRIVATE -Wall -Wextra -Werror)
+  add_executable(station-plane-source-test plane_source_test.cpp)
+  target_link_libraries(station-plane-source-test PRIVATE station_plane_source Threads::Threads)
+  add_test(NAME station-plane-source COMMAND station-plane-source-test)
+  set_tests_properties(station-plane-source PROPERTIES TIMEOUT 5)
+endif()
