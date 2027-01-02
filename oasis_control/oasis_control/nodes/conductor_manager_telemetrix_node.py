@@ -38,7 +38,6 @@ from oasis_control.managers.wol_manager import WolManager
 from oasis_control.mcu.mcu_memory_manager import McuMemoryManager
 from oasis_control.nodes.station_service import StationService
 from oasis_control.ros.park_mode_parameters import load_park_mode_parameters
-from oasis_control.train.readiness import opportunity
 from oasis_control.train.scheduling import Cadence
 from oasis_drivers.hardware.hosts import STATION_MOTOR_PWM_PIN
 from oasis_drivers.network.hosts import MEGAPEGASUS
@@ -46,7 +45,6 @@ from oasis_drivers.network.hosts import PRECISION
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_msgs.msg import ConductorState as ConductorStateMsg
-
 
 ################################################################################
 # Hardware configuration
@@ -353,7 +351,7 @@ class ConductorManagerNode(rclpy.node.Node):
             and service.readiness.pending
         ):
             now: int = time.monotonic_ns()
-            available: int = opportunity(now, round(service.last_tick * 1e9), due)
+            available: int = service.next_input(now, due, service.readiness.pending)
             if available <= now < due:
                 # Exactly the normal stop-first pass. Never call a command
                 # callback from the notifier or alter the sender's deadline.

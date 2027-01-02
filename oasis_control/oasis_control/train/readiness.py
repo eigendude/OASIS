@@ -5,11 +5,17 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import math
+import os
 import socket
+import struct
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+from oasis_control.train.experiment import DISPATCH
 
 
 class Readiness:
@@ -66,3 +72,94 @@ def opportunity(now: int, previous: int, due: int) -> int:
     ordinary 50 ms ticks. No timer is moved by an opportunistic pass.
     """
     return min(due, max(now, previous + 25_000_000))
+
+
+def _terminal_head(
+    commands: socket.socket, worker: int, session: int, final: int, now: int
+) -> bool:
+    """Peek once, without removing, answering or granting a command.
+
+    Only the managed worker's terminal decision may move an extra turn.
+    The normal receive, authorization and collision checks still run on
+    the original datagrams, including any stop queued behind this one.
+    """
+    credential: int | None = getattr(socket, "SCM_CREDENTIALS", None)
+    if credential is None or worker <= 0 or session <= 0 or final <= 0:
+        return False
+    try:
+        data, control, flags, _ = commands.recvmsg(
+            16384,
+            socket.CMSG_SPACE(12),
+            socket.MSG_PEEK
+            | socket.MSG_DONTWAIT
+            | getattr(socket, "MSG_CMSG_CLOEXEC", 0),
+        )
+        # A peek can duplicate file descriptors even for a rejected packet.
+        for level, kind, value in control:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                for (fd,) in struct.iter_unpack("i", value):
+                    os.close(fd)
+        if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(control) != 1:
+            return False
+        level, kind, value = control[0]
+        if (level, kind) != (socket.SOL_SOCKET, credential) or len(value) != 12:
+            return False
+        if struct.unpack("3i", value)[0] != worker:
+            return False
+        msg: object = json.loads(data)
+        if not isinstance(msg, dict) or msg.get("action") != "renew":
+            return False
+        sent: object = msg.get("sent")
+        return bool(
+            type(msg.get("session")) is int
+            and msg["session"] == session
+            and type(sent) is float
+            and math.isfinite(sent)
+            and sent <= now / 1e9 < sent + DISPATCH
+            and type(msg.get("index")) is int
+            and 0 <= msg["index"] <= final
+            and "failure_kind" not in msg
+            and (
+                (
+                    "requested" not in msg
+                    and isinstance(msg.get("withdraw"), str)
+                    and msg["withdraw"]
+                )
+                or (
+                    "withdraw" not in msg
+                    and msg["index"] == final
+                    and type(msg.get("requested")) is int
+                    and msg["requested"] == 0
+                )
+            )
+        )
+    except (OSError, ValueError, RecursionError, struct.error):
+        return False
+
+
+class WithdrawalWake:
+    """Move the existing extra turn only. Never budget another input pass."""
+
+    def __init__(self) -> None:
+        self.checked: tuple[int, int] | None = None
+        self.consumed: int = 0
+
+    def next_turn(
+        self,
+        now: int,
+        normal: int,
+        due: int,
+        notice: tuple[int, int],
+        commands: socket.socket,
+        worker: int,
+        session: int,
+        final: int,
+    ) -> int:
+        if self.consumed == due:
+            return due
+        if now < normal < due and self.checked != notice:
+            self.checked = notice
+            if _terminal_head(commands, worker, session, final, now):
+                self.consumed = due
+                return now
+        return normal

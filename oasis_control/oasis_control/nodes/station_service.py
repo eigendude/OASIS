@@ -39,6 +39,8 @@ from oasis_control.train.observations import ADMISSION_NS
 from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.production import configuration
 from oasis_control.train.readiness import Readiness
+from oasis_control.train.readiness import WithdrawalWake
+from oasis_control.train.readiness import opportunity
 from oasis_control.train.scheduling import Schedule
 from oasis_control.train.scheduling import bind
 from oasis_control.train.timing import OwnerTiming
@@ -47,7 +49,6 @@ from oasis_control.train.vision import STALL_NS
 from oasis_control.train.vision import Progress
 from oasis_control.train.vision import advancing
 from oasis_drivers.telemetrix.motor_window import writer_id
-
 
 if TYPE_CHECKING:
     from oasis_control.input.station_input import StationInput
@@ -116,6 +117,7 @@ PUBLICATION_LIMIT: float = PUBLICATION_LIMIT_NS / 1_000_000_000
 
 
 class StationService:
+    withdrawal_wake: WithdrawalWake | None = None
     profile: OwnerProfile | None = None
     inbox: station_frame.Inbox | None = None
     camera_tasks: int = 0
@@ -198,6 +200,8 @@ class StationService:
                 self.inbox = station_frame.Inbox()
             library: str | None = os.getenv("OASIS_STATION_SUPERVISOR")
             if library:
+                if os.environ.get("OASIS_STATION_WITHDRAWAL_WAKE") == "1":
+                    self.withdrawal_wake = WithdrawalWake()
                 self.readiness = Readiness(
                     Path(library), self.commands, self.wake_owner
                 )
@@ -225,6 +229,38 @@ class StationService:
                             "status": self.status,
                         }
                     )
+
+    def next_input(self, now: int, due: int, notice: tuple[int, int]) -> int:
+        normal: int = opportunity(now, round(self.last_tick * 1e9), due)
+        wake: WithdrawalWake | None = self.withdrawal_wake
+        if wake is None:
+            return normal
+        if wake.consumed == due:
+            return due
+        e: Experiment = self.experiment
+        if not (
+            e.resident
+            and e.ordinary
+            and e.trace
+            and e.active
+            and not e.stopped
+            and not e.handoff
+            and not e.transition
+            and e.active.index > 0
+            and "route" in e.active.plan["request"]
+            and self.worker
+        ):
+            return normal
+        return wake.next_turn(
+            now,
+            normal,
+            due,
+            notice,
+            self.commands,
+            self.worker.pid or 0,
+            e.session,
+            len(e.active.plan["commands"]) - 1,
+        )
 
     def wake_owner(self) -> None:
         # EventsExecutor has no guard conditions. Wake a sleeping executor
