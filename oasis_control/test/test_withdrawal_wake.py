@@ -272,3 +272,64 @@ def test_real_credential() -> None:
         )
         assert wake.next_turn(NOW, NORMAL, DUE, (3, 4), a, os.getpid(), 7, 2) == NOW
         assert json.loads(a.recv(16384)) == CUT
+
+
+def released(monkeypatch: pytest.MonkeyPatch) -> Any:
+    s: Any = owner(monkeypatch)
+    assert s.next_input(NOW, DUE, (1, 2)) == NOW
+    s.last_tick = NOW / 1e9
+    s.experiment.stopped = 1
+    s.experiment.active = None
+    s.experiment.result = {"phase": "withdrawal"}
+    s.station = SimpleNamespace(leased=False, manual_owner="")
+    s.manager = SimpleNamespace(motor_duty_cycle=0)
+    packet(s, {"action": "status", "session": 7, "sent": 1.02})
+    return s
+
+
+def test_one_unleased_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    s: Any = released(monkeypatch)
+    notice: tuple[int, int] = (3, 4)
+    assert s.next_input(NOW + 10_000_000, DUE, notice) == NOW + 25_000_000
+    assert s.commands.recvmsg.call_count == 1
+    assert s.next_input(NOW + 25_000_000, DUE, notice) == NOW + 25_000_000
+    assert s.commands.recvmsg.call_count == 2
+    assert s.next_input(NOW + 26_000_000, DUE, (5, 6)) == DUE
+    assert s.commands.recvmsg.call_count == 2
+
+
+def test_no_follow_up_on_another_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    s: Any = released(monkeypatch)
+    for obj, key, value in [
+        (s.station, "leased", True),
+        (s.station, "manual_owner", "pad"),
+        (s.manager, "motor_duty_cycle", 0.1),
+        (s.experiment, "handoff", True),
+        (s.experiment, "active", object()),
+        (s.experiment, "result", {"phase": "idle"}),
+        (s.experiment, "session", 8),
+        (s.worker, "pid", 11),
+    ]:
+        with monkeypatch.context() as m:
+            m.setattr(obj, key, value)
+            assert s.next_input(NOW + 25_000_000, DUE, (3, 4)) == DUE
+    assert s.commands.recvmsg.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"action": "renew"},
+        {"action": "run"},
+        {"session": 9},
+        {"requested": 1},
+        {"sent": 0.5},
+        {"sample_batches": True},
+    ],
+)
+def test_release_status_only(monkeypatch: pytest.MonkeyPatch, change: Row) -> None:
+    s: Any = released(monkeypatch)
+    packet(s, {"action": "status", "session": 7, "sent": 1.02, **change})
+    assert s.next_input(NOW + 25_000_000, DUE, (3, 4)) == DUE
+    packet(s, {"action": "status", "session": 7, "sent": 1.02})
+    assert s.next_input(NOW + 26_000_000, DUE, (5, 6)) == DUE

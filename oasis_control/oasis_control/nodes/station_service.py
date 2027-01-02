@@ -235,9 +235,34 @@ class StationService:
         wake: WithdrawalWake | None = self.withdrawal_wake
         if wake is None:
             return normal
-        if wake.consumed == due:
-            return due
         e: Experiment = self.experiment
+        if wake.consumed == due:
+            # Do not postpone zero verification by spending the extra turn
+            # early. Only offer a follow-up after the writer released its
+            # lease. No duty or fresh measurement is inferred from release.
+            if (
+                e.stopped
+                and e.active is None
+                and e.resident
+                and e.ordinary
+                and e.trace
+                and not e.handoff
+                and e.result.get("phase") == "withdrawal"
+                and not self.station.leased
+                and not self.station.manual_owner
+                and not self.manager.motor_duty_cycle
+                and self.worker
+            ):
+                return wake.verification(
+                    now,
+                    normal,
+                    due,
+                    notice,
+                    self.commands,
+                    self.worker.pid or 0,
+                    e.session,
+                )
+            return due
         if not (
             e.resident
             and e.ordinary

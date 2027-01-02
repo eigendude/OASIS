@@ -74,17 +74,22 @@ def opportunity(now: int, previous: int, due: int) -> int:
     return min(due, max(now, previous + 25_000_000))
 
 
-def _terminal_head(
-    commands: socket.socket, worker: int, session: int, final: int, now: int
+def _resident_head(
+    commands: socket.socket, worker: int, session: int, final: int | None, now: int
 ) -> bool:
     """Peek once, without removing, answering or granting a command.
 
-    Only the managed worker's terminal decision may move an extra turn.
+    Match a terminal decision or, after release, a plain status query.
     The normal receive, authorization and collision checks still run on
     the original datagrams, including any stop queued behind this one.
     """
     credential: int | None = getattr(socket, "SCM_CREDENTIALS", None)
-    if credential is None or worker <= 0 or session <= 0 or final <= 0:
+    if (
+        credential is None
+        or worker <= 0
+        or session <= 0
+        or (final is not None and final <= 0)
+    ):
         return False
     try:
         data, control, flags, _ = commands.recvmsg(
@@ -107,15 +112,24 @@ def _terminal_head(
         if struct.unpack("3i", value)[0] != worker:
             return False
         msg: object = json.loads(data)
-        if not isinstance(msg, dict) or msg.get("action") != "renew":
+        if not isinstance(msg, dict):
             return False
         sent: object = msg.get("sent")
-        return bool(
+        if not (
             type(msg.get("session")) is int
             and msg["session"] == session
             and type(sent) is float
             and math.isfinite(sent)
             and sent <= now / 1e9 < sent + DISPATCH
+        ):
+            return False
+        if final is None:
+            return (
+                msg.keys() == {"action", "session", "sent"}
+                and msg["action"] == "status"
+            )
+        return bool(
+            msg.get("action") == "renew"
             and type(msg.get("index")) is int
             and 0 <= msg["index"] <= final
             and "failure_kind" not in msg
@@ -138,11 +152,12 @@ def _terminal_head(
 
 
 class WithdrawalWake:
-    """Move the existing extra turn only. Never budget another input pass."""
+    """One advanced cut and at most one unleased status check before the tick."""
 
     def __init__(self) -> None:
         self.checked: tuple[int, int] | None = None
         self.consumed: int = 0
+        self.expected: tuple[int, int] | None = None
 
     def next_turn(
         self,
@@ -159,7 +174,31 @@ class WithdrawalWake:
             return due
         if now < normal < due and self.checked != notice:
             self.checked = notice
-            if _terminal_head(commands, worker, session, final, now):
+            if _resident_head(commands, worker, session, final, now):
                 self.consumed = due
+                self.expected = (worker, session)
                 return now
         return normal
+
+    def verification(
+        self,
+        now: int,
+        normal: int,
+        due: int,
+        notice: tuple[int, int],
+        commands: socket.socket,
+        worker: int,
+        session: int,
+    ) -> int:
+        # Only the first matching query can use the usual 25 ms spacing.
+        # Preserve the next periodic poll, including after a rejected peek.
+        if self.consumed != due or self.expected != (worker, session) or normal >= due:
+            return due
+        if now < normal:
+            return normal
+        self.expected = None
+        if self.checked != notice and _resident_head(
+            commands, worker, session, None, now
+        ):
+            return now
+        return due
