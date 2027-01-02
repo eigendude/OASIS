@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2026 Garrett Brown
+#  Copyright (C) 2026-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -146,3 +146,36 @@ def test_local_camera_reader_clears_inherited_peers() -> None:
         use_local_discovery()
         assert os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST"
         assert "ROS_STATIC_PEERS" not in os.environ
+
+
+def test_shared_monitor_scope_and_names() -> None:
+    with patch.dict(os.environ, {"OASIS_STATION_SHARED_MONITORS": "1"}):
+        actions: list[dict[str, Any]] = driver_actions("station")
+        monitors: list[dict[str, Any]] = [
+            a
+            for a in actions
+            if a.get("executable") in ("system_monitor", "agent_monitor")
+        ]
+        assert len(monitors) == 1
+        shared: dict[str, Any] = monitors[0]
+        assert shared["executable"] == "system_monitor"
+        assert shared["arguments"] == ["--with-agent-monitor"]
+        assert "name" not in shared and shared["respawn"]
+        assert dict(shared["remappings"]) == {
+            "agent_monitor:__node": "agent_monitor_station",
+            "system_monitor:__node": "system_monitor_station",
+            "agents/activity": "station/agents/activity",
+            "system_telemetry": "station/system_telemetry",
+        }
+        with patch(
+            "oasis_drivers.launch.driver_descriptions.discovery_env",
+            return_value={"ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"},
+        ):
+            assert any(
+                a.get("executable") == "agent_monitor"
+                for a in driver_actions("station")
+            )
+    with patch.dict(os.environ, {"OASIS_STATION_SHARED_MONITORS": "0"}):
+        assert any(
+            a.get("executable") == "agent_monitor" for a in driver_actions("station")
+        )

@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2021-2026 Garrett Brown
+#  Copyright (C) 2021-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -29,7 +29,6 @@ from oasis_drivers.launch.fastdds import kinect_environment
 from oasis_drivers.ros.discovery import DiscoveryRole
 from oasis_drivers.ros.discovery import discovery_env
 from oasis_home.utils.smarthome_config import SmarthomeConfig
-
 
 ################################################################################
 # Smarthome parameters
@@ -202,6 +201,37 @@ class DriverDescriptions:
             composable_node_descriptions=composable_nodes,
         )
         ld.add_action(driver_container)
+
+    @staticmethod
+    def add_host_monitors(ld: LaunchDescription, host_id: str) -> None:
+        """Share discovery only when both monitors use the same scope."""
+        if (
+            host_id != "station"
+            or os.environ.get("OASIS_STATION_SHARED_MONITORS") != "1"
+            or discovery_env(host_id, DiscoveryRole.AGENT_MONITOR)
+        ):
+            DriverDescriptions.add_agent_monitor(ld, host_id)
+            DriverDescriptions.add_system_monitor(ld, host_id)
+            return
+
+        # A global node name would rename both nodes to the same name
+        ld.add_action(
+            Node(
+                namespace=ROS_NAMESPACE,
+                package=PYTHON_PACKAGE_NAME,
+                executable="system_monitor",
+                arguments=["--with-agent-monitor"],
+                respawn=True,
+                respawn_delay=3.0,
+                output="screen",
+                remappings=[
+                    ("agent_monitor:__node", f"agent_monitor_{host_id}"),
+                    ("system_monitor:__node", f"system_monitor_{host_id}"),
+                    ("agents/activity", f"{host_id}/agents/activity"),
+                    ("system_telemetry", f"{host_id}/system_telemetry"),
+                ],
+            )
+        )
 
     @staticmethod
     def add_agent_monitor(ld: LaunchDescription, host_id: str) -> None:

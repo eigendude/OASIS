@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2021-2026 Garrett Brown
+#  Copyright (C) 2021-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -42,8 +42,7 @@ def generate_launch_description() -> LaunchDescription:
     if config.HOST_ID in LOCAL_LOADER_HOSTS:
         ld.add_action(OpaqueFunction(function=local_loader))
 
-    Drivers.add_agent_monitor(ld, config.HOST_ID)
-    Drivers.add_system_monitor(ld, config.HOST_ID)
+    Drivers.add_host_monitors(ld, config.HOST_ID)
     if sys.platform == "darwin":
         # Linux runs the sampler under systemd
         ld.add_action(

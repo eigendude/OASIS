@@ -1,6 +1,6 @@
 ################################################################################
 #
-#  Copyright (C) 2021-2026 Garrett Brown
+#  Copyright (C) 2021-2027 Garrett Brown
 #  This file is part of OASIS - https://github.com/eigendude/OASIS
 #
 #  SPDX-License-Identifier: Apache-2.0
@@ -30,11 +30,12 @@
 #   - Network addresses
 #
 
+import sys
+
 import rclpy
 from rclpy.executors import ExternalShutdownException
 
 from oasis_drivers.nodes.system_monitor_node import SystemMonitorNode
-
 
 ################################################################################
 # ROS entry point
@@ -42,6 +43,12 @@ from oasis_drivers.nodes.system_monitor_node import SystemMonitorNode
 
 
 def main(args: list[str] | None = None) -> None:
+    if "--with-agent-monitor" in (sys.argv[1:] if args is None else args):
+        from oasis_drivers.ros.host_monitors import spin_monitors
+
+        spin_monitors(args)
+        return
+
     with rclpy.init(args=args):
         monitor: SystemMonitorNode = SystemMonitorNode()
         try:
