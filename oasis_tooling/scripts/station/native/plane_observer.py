@@ -27,6 +27,7 @@ from oasis_control.train.drive_profile import PROFILE
 from oasis_control.train.observations import FRAME_GAP
 from oasis_control.train.observations import View
 from oasis_control.train.station_grade import SURVEY
+from oasis_control.train.station_grade import XYZ
 
 
 HEADER: struct.Struct = struct.Struct("<32q")
@@ -106,6 +107,8 @@ class PlaneObserver:
         self.registered: bool = "print_in_T0_mm" in contact.SPEC
         if not contact.paired(SURVEY, (calibration / "intrinsics.json").read_bytes()):
             raise ValueError("Unpaired Station lens or survey")
+        if self.registered and contact.SPEC["track_y_mm"] != XYZ[1][1] * 1000:
+            raise ValueError("Station track offset mismatch")
         if not self.registered:
             name: str
             digest: str
@@ -156,9 +159,13 @@ class PlaneObserver:
         """Inspect one original slot. Shared code tracks the measured exit."""
         e: tuple[int, ...] = exposure(raw)
         pixels: np.ndarray = raw[HEADER.size :]
-        if e[1] != contact.SPEC.get("stream_generation", e[1]):
+        # The held survey is bound to a single generation and camera mode.
+        if self.registered and (
+            e[1] != contact.SPEC["stream_generation"]
+            or (e[8], e[9], e[17]) != (7996, 33326, 640)
+        ):
             self.interrupt()
-            raise ValueError("Station registration generation")
+            raise ValueError("Station registration generation or camera mode")
         colour: bool = self.registered or self.witness is not None
         detected: bool = (
             self.lib.station_detect_bgr(
@@ -176,6 +183,18 @@ class PlaneObserver:
         r: tuple[Any, ...] = RESULT.unpack(self.result.raw)
         if r[12].rstrip(b"\0") != contact.DIGEST.encode():
             raise ValueError("Native optical revision")
+        if not (
+            r[8] in (0, 1, 2, 3, 4)
+            and 0 <= r[10] <= r[9]
+            and all(map(math.isfinite, r[4:8]))
+            and r[7] == contact.SPEC["placement_estimate_m"]
+            and (
+                all(map(math.isfinite, r[:4])) and r[10] == 1
+                if r[8] in (3, 4)
+                else all(map(math.isnan, r[:4]))
+            )
+        ):
+            raise ValueError("Invalid native observation")
         detail: Row = dict(
             sensor_ns=e[3],
             request=e[26],
@@ -209,16 +228,10 @@ class PlaneObserver:
         )
         if invalid_grid and self.witness is None:
             return Evidence(e, View(None, None), dict(status="grid", s_m=None), detail)
-        if r[8] not in (0, 1, 2, 3, 4) or not 0 <= r[10] <= r[9]:
-            raise ValueError("Invalid native observation")
         # The installed single direct match already contains the checked
         # native geometry. No second image conversion or detector is needed.
         if not self.registered and self.witness is None and r[8:11] == (3, 1, 1):
-            if not (
-                all(map(math.isfinite, r[:8]))
-                and contact.SPAN[0] <= r[3] <= contact.SPAN[1]
-                and r[7] == contact.SPEC["placement_estimate_m"]
-            ):
+            if not contact.SPAN[0] <= r[3] <= contact.SPAN[1]:
                 raise ValueError("Native support")
             direct: Row = dict(
                 status="observed",

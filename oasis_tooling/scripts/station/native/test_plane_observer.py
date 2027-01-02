@@ -324,3 +324,21 @@ def test_borrowed_slot(failure: bool) -> None:
                 Packet.decode(rx.recv(65536, socket.MSG_DONTWAIT)).state
                 == State.PROVISIONAL
             )
+
+
+@pytest.mark.parametrize("change", [{1: 7}, {8: 8000}, {9: 66652}])
+def test_held_mode(change: dict[int, int]) -> None:
+    optics: Any = Mock(registered=True)
+    with patch.dict(contact.SPEC, stream_generation=2):
+        with pytest.raises(ValueError, match="generation or camera mode"):
+            PlaneObserver.inspect(optics, slot(change=change))
+    optics.interrupt.assert_called_once()
+
+
+def test_track_offset(tmp_path: Path) -> None:
+    (tmp_path / "intrinsics.json").write_bytes(b"")
+    with patch.dict(contact.SPEC, print_in_T0_mm=[], track_y_mm=-12345), patch.object(
+        contact, "paired", return_value=True
+    ):
+        with pytest.raises(ValueError, match="track offset"):
+            PlaneObserver(Path("unused"), tmp_path)
