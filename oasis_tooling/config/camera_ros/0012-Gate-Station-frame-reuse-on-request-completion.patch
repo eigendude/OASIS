@@ -1,0 +1,82 @@
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -69,4 +69,5 @@
+ #include <thread>
+ #ifdef OASIS_NATIVE_PLANES
++#include "completion.hpp"
+ #include "tap.hpp"
+ #endif
+@@ -102,5 +103,5 @@
+ #ifdef OASIS_NATIVE_PLANES
+   station::Tap tap;
+-  std::unordered_map<const libcamera::Request *, int64_t> completed;
++  std::unordered_map<const libcamera::Request *, station::RequestCompletion> completed;
+ #endif
+   std::unordered_map<const libcamera::Request *, std::condition_variable> request_condvars;
+@@ -842,7 +843,10 @@
+     request_mutexes[request.get()];
+ #ifdef OASIS_NATIVE_PLANES
+-    completed[request.get()] = 0;
++    completed.try_emplace(request.get());
+ #endif
+     request_condvars[request.get()];
++  }
++  // Finish map construction before any worker looks up its request.
++  for (const auto &request : requests) {
+     request_threads.emplace_back(&CameraNode::process, this, request.get());
+   }
+@@ -886,4 +890,8 @@
+   running = false;
+
++#ifdef OASIS_NATIVE_PLANES
++  for (auto &entry : completed)
++    entry.second.stop();
++#endif
+   // unlock all threads
+   for (auto &[req, condvar] : request_condvars)
+@@ -1016,9 +1024,10 @@
+ CameraNode::requestComplete(libcamera::Request *const request)
+ {
++#ifdef OASIS_NATIVE_PLANES
++  completed.at(request).signal(station::ns());
++#else
+   std::unique_lock lk(request_mutexes.at(request));
+-#ifdef OASIS_NATIVE_PLANES
+-  completed.at(request) = station::ns();
+-#endif
+   request_condvars.at(request).notify_one();
++#endif
+ }
+
+@@ -1254,7 +1263,13 @@
+ {
+   while (true) {
++#ifdef OASIS_NATIVE_PLANES
++    const auto completion = completed.at(request).take();
++    if (!completion)
++      return;
++#else
+     // block until request is available
+     std::unique_lock lk(request_mutexes.at(request));
+     request_condvars.at(request).wait_for(lk, std::chrono::milliseconds(100));
++#endif
+
+     if (!running)
+@@ -1310,6 +1325,5 @@
+         const auto &meta = request->metadata();
+         station::Exposure e {};
+-        e.complete_ns = completed.at(request);
+-        completed.at(request) = 0;
++        e.complete_ns = *completion;
+         e.available_ns = available;
+         e.request = request->sequence();
+@@ -1384,4 +1398,8 @@
+       if (ret == -ENODEV || ret == -EACCES) {
+         running = false;
++#ifdef OASIS_NATIVE_PLANES
++        for (auto &entry : completed)
++          entry.second.stop();
++#endif
+         return;
+       }

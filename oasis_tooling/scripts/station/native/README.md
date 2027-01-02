@@ -9,15 +9,18 @@ qualify it to replace the resident.
 
 Build with CMake, C++17 and the same OpenCV as the installed camera.
 Run CTest. For a private Station overlay, compile camera_ros patches
-through 0011 with this directory on the include path and
+through 0012 with this directory on the include path and
 `-DOASIS_NATIVE_PLANES`. Set OASIS_STATION_PLANES to a private, writable
 runtime directory in the camera service. Leave it unset to disable the tap.
 Never reuse a mapping across restarts. Match the ring layout and protocol
 across both releases. Only one reader can acquire a live ring. Restart through the
 maintenance coordinator after a reader crash.
 
-The libcamera completion signal timestamps the request. Its per-request
-worker validates metadata, synchronizes a read of the existing mapped
+The libcamera completion signal timestamps the request. Each worker consumes
+one notification before touching a completed buffer. A timeout or a status
+change cannot substitute for a notification. Shutdown cancels outstanding
+waits. A missing timestamp still fails the original copy check.
+The worker validates metadata, synchronizes a read of the existing mapped
 DMA-BUF, copies the active full-range Y, U and V rows, then ends that read
 before encoding. Contiguous I420 with one or three planes sharing one fd
 is required by camera_ros. No worker owns the request after return.
