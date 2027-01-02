@@ -51,8 +51,92 @@ static void startup()
 }
 #endif
 
+static void startupPrefix()
+{
+  using S = FrameStatus;
+  auto ring = std::make_unique<Ring>();
+  auto proof = std::make_unique<CopyProof>();
+  ring->generation = 111;
+  proof->identify(111, getpid(), 10, 11);
+  CopyDiagnostics copies;
+  Exposure e{};
+  e.sensor_ns = e.frame_ns = 200;
+  e.header_ns = 500;
+  e.complete_ns = e.available_ns = 300;
+  e.exposure_us = 7996;
+  e.frame_us = 33326;
+  e.format = int(Format::Bt601Full);
+  e.cols = e.stride = width;
+  e.rows = height;
+  e.planes = 3;
+  e.offset_u = width * height;
+  e.offset_v = e.offset_u * 5 / 4;
+  e.length = e.used = bytes;
+  std::vector<uint8_t> frame(bytes);
+  int syncs = 0;
+  auto offer = [&](S status)
+  {
+    auto r = copies.copy(
+        *ring, e, frame.data(),
+        [&](bool)
+        {
+          ++syncs;
+          return 0;
+        },
+        status);
+    proof->record(e, r);
+    ++e.request;
+    ++e.sequence;
+    return r;
+  };
+  for (int i = 0; i < maxStartup; ++i)
+  {
+    auto r = offer(S::Startup);
+    require(r.discarded() && !r.copied() && !r.faults && r.ordinal == i + 1);
+    require(proof->attempts[i].status == S::Startup && proof->attempts[i].input.sequence == i);
+    require(!syncs && !ring->failed && !ring->dropped && !proof->firstFailure.ordinal);
+  }
+  require(offer(S::Success).copied() && syncs == 2);
+  require(ring->slots[0].image.e.ordinal == maxStartup + 1);
+  for (auto status : {S::Startup, S::Cancelled, S::Error, S(99)})
+    require(offer(status).has(CopyFault::InvalidStatus));
+  require(syncs == 2 && ring->failed == 4 && proof->firstFailure.status == S::Startup);
+  for (int i = 0; i < 9; ++i)
+  {
+    auto fresh = std::make_unique<Ring>();
+    copies.reset();
+    Exposure test = e;
+    test.sequence = test.request = 0;
+    if (i == 0)
+      test.complete_ns = 0;
+    if (i == 1)
+      test.format = 0;
+    if (i == 2)
+      test.request = 1;
+    if (i == 3)
+      test.sequence = 1;
+    if (i == 4)
+      test.frame_ns = 0;
+    if (i == 7)
+      test.offset_v = 0;
+    if (i == 8)
+      test.header_ns = 0;
+    auto sync = [](bool)
+    {
+      std::abort();
+      return EIO;
+    };
+    auto r = copies.copy(*fresh, test, nullptr, sync,
+                         i == 5   ? S::Error
+                         : i == 6 ? S::Cancelled
+                                  : S::Startup);
+    require(!r.discarded() && !r.copied() && r.has(CopyFault::InvalidStatus) && fresh->failed == 1);
+  }
+}
+
 int main()
 {
+  startupPrefix();
 #ifdef __linux__
   startup();
 #endif
@@ -104,12 +188,12 @@ int main()
   require(proof->conflicts == 0 && first.ordinal == 1 && first.faults == 15);
   for (int64_t i = 6; i <= count + 5; ++i)
   {
-    const auto& row = proof->attempts[(i - 1) % count];
+    const auto& row = proof->attempts[CopyProof::index(i)];
     require(row.ordinal == i && row.input.sequence == i + 19 && row.recorded_ns > 0);
   }
   proof->record(e, CopyResult{77, 2, e.sequence});
   proof->record(e, CopyResult{0, 3, e.sequence});
   proof->attempts[5].ordinal = -6;
-  proof->record(e, CopyResult{77, count + 6, e.sequence});
-  require(proof->conflicts == 3 && proof->attempts[1].ordinal == count + 2);
+  proof->record(e, CopyResult{77, 6, e.sequence});
+  require(proof->conflicts == 3 && proof->attempts[1].ordinal == 2);
 }

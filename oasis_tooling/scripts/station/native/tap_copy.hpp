@@ -17,8 +17,19 @@ enum class CopyFault : unsigned
   DmaStart,
   InvalidPlanes,
   DmaEnd,
+  InvalidStatus,
   Count
 };
+
+// CameraNode checks these wire values against the libcamera headers.
+enum class FrameStatus : int64_t
+{
+  Success,
+  Error,
+  Cancelled,
+  Startup
+};
+inline constexpr int64_t maxStartup = 6;
 
 struct CopyResult
 {
@@ -26,18 +37,22 @@ struct CopyResult
   unsigned faults = 0;
   int sync_errno = 0;
   bool dropped = false;
-  bool copied() const { return !faults && !dropped; }
+  FrameStatus status = FrameStatus::Success;
+  bool discarded() const { return status == FrameStatus::Startup && !faults && !dropped; }
+  bool copied() const { return status == FrameStatus::Success && !faults && !dropped; }
   bool has(CopyFault cause) const { return (faults & (1u << unsigned(cause))) != 0; }
 };
 
 // One set of counters per open ring. Diagnostic reads never participate in admission.
 class CopyDiagnostics
 {
+  std::atomic<int64_t> startup{0};
   std::array<std::atomic<int64_t>, unsigned(CopyFault::Count)> counts{};
 
 public:
   void reset()
   {
+    startup.store(0);
     for (auto& count : counts)
       count.store(0, std::memory_order_relaxed);
   }
@@ -48,10 +63,15 @@ public:
 
   // Sync returns zero or errno. As in Tap, finish every started DMA read, even on bad packing.
   template<typename Sync>
-  CopyResult copy(Ring& ring, Exposure e, const void* data, Sync sync)
+  CopyResult copy(Ring& ring,
+                  Exposure e,
+                  const void* data,
+                  Sync sync,
+                  FrameStatus status = FrameStatus::Success)
   {
     e.ordinal = ++ring.ordinal;
     CopyResult result{ring.generation, e.ordinal, e.sequence};
+    result.status = status;
     auto fault = [&](CopyFault cause)
     {
       counts[unsigned(cause)].fetch_add(1, std::memory_order_relaxed);
@@ -65,6 +85,21 @@ public:
       fault(CopyFault::MissingExposure);
     if (!e.format)
       fault(CopyFault::MissingFormat);
+    if (status != FrameStatus::Success)
+    {
+      // No DMA, notification or pixel evidence for explicit sensor startup.
+      // Keep the raw ordinal. Never infer startup from index or failed format.
+      if (status == FrameStatus::Startup && e.format && !validLayout(e))
+        fault(CopyFault::InvalidPlanes);
+      auto previous = e.ordinal - 1;
+      if (status == FrameStatus::Startup && !result.faults && e.ordinal <= maxStartup &&
+          e.sequence == previous && e.request == previous && e.frame_ns == e.sensor_ns &&
+          e.sensor_ns > 0 && e.header_ns > 0 && e.sensor_ns <= e.complete_ns &&
+          e.complete_ns <= e.available_ns && e.exposure_us > 0 && e.exposure_us <= e.frame_us &&
+          startup.compare_exchange_strong(previous, e.ordinal))
+        return result;
+      fault(CopyFault::InvalidStatus);
+    }
     if (result.faults)
     {
       ++ring.failed;

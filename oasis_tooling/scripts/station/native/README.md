@@ -9,7 +9,7 @@ qualify it to replace the resident.
 
 Build with CMake, C++17 and the same OpenCV as the installed camera.
 Run CTest. For a private Station overlay, compile camera_ros patches
-through 0012 with this directory on the include path and
+through 0012 plus 0014 with this directory on the include path and
 `-DOASIS_NATIVE_PLANES`. Set OASIS_STATION_PLANES to a private, writable
 runtime directory in the camera service. Leave it unset to disable the tap.
 Never reuse a mapping across restarts. Match the ring layout and protocol
@@ -26,6 +26,15 @@ before encoding. Contiguous I420 with one or three planes sharing one fd
 is required by camera_ros. No worker owns the request after return.
 Four slots bound held copies. A full ring drops the incoming copy and
 increments a counter. Ordinals count offers, including failed copies.
+
+The Station tap records libcamera frame status before publication. Only
+FrameSuccess reaches image, CameraInfo or video delivery. An initial run
+of up to six explicit FrameStartup buffers can be discarded if request
+and sensor indices start at zero and agree with their raw ordinals.
+Keep their timestamps and metadata in the v3 proof, including the first
+seven records across wrap. Never interpret startup as a clear observation.
+Any error, cancellation, invalid startup or subsequent startup status in
+a completed request fails that offer. The reader ring stays at v1.
 Request workers can finish out of order. Always inspect sensor sequence,
 generation, sensor timestamp, exposure and continuity separately.
 

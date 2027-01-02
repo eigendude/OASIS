@@ -20,6 +20,7 @@ struct alignas(64) CopyAttempt
   ReaderStart start;
   int64_t reader;
   Exposure input;
+  FrameStatus status;
 
   bool publish(const Exposure& e,
                const CopyResult& result,
@@ -31,6 +32,7 @@ struct alignas(64) CopyAttempt
         !ordinal.compare_exchange_strong(previous, -result.ordinal))
       return false;
     input = e; // original metadata, including missing fields
+    status = result.status;
     start = initial;
     reader = current;
     faults = result.faults;
@@ -41,11 +43,11 @@ struct alignas(64) CopyAttempt
     return true;
   }
 };
-static_assert(sizeof(CopyAttempt) == 320 && std::atomic<int64_t>::is_always_lock_free);
+static_assert(sizeof(CopyAttempt) == 384 && std::atomic<int64_t>::is_always_lock_free);
 
 struct CopyProof
 {
-  static constexpr int64_t magic = 0x325246505349414f;
+  static constexpr int64_t magic = 0x335246505349414f;
   // Cover more than the entire 30 s startup window at the Station rate.
   static constexpr int64_t capacity = 1024;
   std::atomic<int64_t> version{0};
@@ -53,7 +55,13 @@ struct CopyProof
   std::atomic<int64_t> closed{0}, conflicts{0};
   int64_t length, device, inode;
   CopyAttempt firstFailure;
-  std::array<CopyAttempt, capacity> attempts;
+  // Pin the bounded prefix and first usable exposure even after wrap.
+  static constexpr int64_t pinned = maxStartup + 1;
+  std::array<CopyAttempt, pinned + capacity> attempts;
+  static constexpr int64_t index(int64_t ordinal)
+  {
+    return ordinal <= pinned ? ordinal - 1 : pinned + (ordinal - pinned - 1) % capacity;
+  }
 
   void identify(int64_t start, int64_t producer, int64_t dev, int64_t ino)
   {
@@ -75,12 +83,13 @@ struct CopyProof
       ++conflicts;
       return;
     }
-    if (!result.copied())
+    if (result.faults || result.dropped)
       firstFailure.publish(e, result, 0, initial, reader);
-    auto& entry = attempts[(result.ordinal - 1) % capacity];
+    auto& entry = attempts[index(result.ordinal)];
     if (!entry.publish(e, result, entry.ordinal.load(), initial, reader))
       ++conflicts;
   }
 };
-static_assert(sizeof(CopyProof) == 64 + (1 + CopyProof::capacity) * sizeof(CopyAttempt));
+static_assert(sizeof(CopyProof) ==
+              64 + (1 + CopyProof::pinned + CopyProof::capacity) * sizeof(CopyAttempt));
 } // namespace station

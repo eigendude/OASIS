@@ -31,13 +31,18 @@ struct Image
 };
 static_assert(sizeof(Image) == bytes + 256);
 
+inline bool validLayout(const Exposure& e)
+{
+  return e.format == int(Format::Bt601Full) && e.cols == width && e.rows == height &&
+         e.stride >= width && e.stride <= 8192 && e.stride % 2 == 0 &&
+         (e.planes == 1 || e.planes == 3) && !e.offset_y && e.offset_u == e.stride * height &&
+         e.offset_v == e.offset_u * 5 / 4 && e.used >= e.offset_u * 3 / 2 && e.length >= e.used;
+}
+
 inline bool pack(Image& image, const uint8_t* source)
 {
   const auto& e = image.e;
-  if (!source || e.format != int(Format::Bt601Full) || e.cols != width || e.rows != height ||
-      e.stride < width || e.stride > 8192 || e.stride % 2 || (e.planes != 1 && e.planes != 3) ||
-      e.offset_y || e.offset_u != e.stride * height || e.offset_v != e.offset_u * 5 / 4 ||
-      e.used < e.offset_u * 3 / 2 || e.length < e.used)
+  if (!source || !validLayout(e))
     return false;
   auto* dest = image.pixels.data();
   // After layout validation, tightly packed Y, U and V are one span

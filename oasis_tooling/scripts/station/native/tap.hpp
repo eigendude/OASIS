@@ -133,12 +133,12 @@ public:
   }
   bool active() const { return ring; }
   const CopyDiagnostics& copyDiagnostics() const { return diagnostics; }
-  CopyResult copy(Exposure e, int fd, const void* data)
+  CopyResult copy(Exposure e, int fd, const void* data, FrameStatus status = FrameStatus::Success)
   {
     auto reader = ring->reader.load();
-    const auto result =
-        diagnostics.copy(*ring, e, data, [fd](bool begin)
-                         { return sync(fd, begin ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END); });
+    const auto result = diagnostics.copy(
+        *ring, e, data, [fd](bool begin)
+        { return sync(fd, begin ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END); }, status);
     proof->record(e, result, initial, reader);
     if (result.copied())
       notify();

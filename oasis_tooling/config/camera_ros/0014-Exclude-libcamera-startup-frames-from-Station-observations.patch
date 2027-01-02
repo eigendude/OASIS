@@ -1,0 +1,49 @@
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -1318,4 +1318,5 @@
+     if (request->status() == libcamera::Request::RequestComplete) {
+       assert(request->buffers().size() == 1);
++      bool publish = true;
+ #ifdef OASIS_NATIVE_PLANES
+       if (tap.active()) {
+@@ -1341,6 +1342,14 @@
+           e.crop_h = crop->height;
+         }
+-        if (!use_node_time && frame->metadata().status == libcamera::FrameMetadata::FrameSuccess &&
+-            cfg.pixelFormat == libcamera::formats::YUV420 && cfg.colorSpace == libcamera::ColorSpace::Sycc)
++        using Metadata = libcamera::FrameMetadata;
++        using Status = station::FrameStatus;
++        static_assert(int(Metadata::FrameSuccess) == int(Status::Success));
++        static_assert(int(Metadata::FrameError) == int(Status::Error));
++        static_assert(int(Metadata::FrameCancelled) == int(Status::Cancelled));
++        static_assert(int(Metadata::FrameStartup) == int(Status::Startup));
++        const auto status = static_cast<Status>(frame->metadata().status);
++        publish = status == Status::Success;
++        if (!use_node_time && cfg.pixelFormat == libcamera::formats::YUV420 &&
++            cfg.colorSpace == libcamera::ColorSpace::Sycc)
+           e.format = static_cast<int>(station::Format::Bt601Full);
+         e.cols = cfg.size.width;
+@@ -1354,9 +1363,10 @@
+           e.used += plane.bytesused;
+         e.length = mapped.size;
+-        tap.copy(e, frame->planes()[0].fd.get(), mapped.data);
++        tap.copy(e, frame->planes()[0].fd.get(), mapped.data, status);
+       }
+ #endif
+
+-      diagnostic_status.level = diagnostic_msgs::msg::DiagnosticStatus::OK;
++      diagnostic_status.level = publish ? diagnostic_msgs::msg::DiagnosticStatus::OK
++                                        : diagnostic_msgs::msg::DiagnosticStatus::WARN;
+
+       // publish metadata, sorted by control ID
+@@ -1371,5 +1381,8 @@
+       }
+
+-      publishFrame(*request->findBuffer(stream), hdr);
++      // This one gate covers raw, JPEG, CameraInfo and hardware video.
++      // Still publish diagnostics and return the request through normal reuse.
++      if (publish)
++        publishFrame(*request->findBuffer(stream), hdr);
+     }
+     else if (request->status() == libcamera::Request::RequestCancelled) {
