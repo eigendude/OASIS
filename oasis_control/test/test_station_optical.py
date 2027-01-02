@@ -214,6 +214,7 @@ def test_withdraw(state: State) -> None:
     r.receive(example().encode(), PEER, 102, 3)
     p = example(2)
     del p.evidence["fit"]["contact"]
+    p.evidence["fit"]["quality"] = "missing"
     p.evidence.update(
         clear=(
             True if state == State.CLEAR else False if state == State.OCCUPIED else None
@@ -300,7 +301,12 @@ def test_held_candidate_never_renews() -> None:
     d.update(
         detail=detail,
         clear=None,
-        fit={"kind": "station", "ns": s.header_ns, "track_survey": BIND.survey},
+        fit={
+            "kind": "station",
+            "quality": "missing",
+            "ns": s.header_ns,
+            "track_survey": BIND.survey,
+        },
     )
     msg = replace(p, state=State.PROVISIONAL, reason=1, evidence=d, observer=b"")
     pins = replace(BIND, camera_pid=44, stride=640, witness_lock="reviewed")
@@ -334,3 +340,36 @@ def test_transport_loss(error: type[Exception]) -> None:
     lost = s.poll(Mock(spec=socket.socket), Mock(side_effect=error()))
     assert lost and lost[1].issue == error.__name__ and not s.current
     assert s.receive(example(2).encode(), PEER, 103, 4).issue == error.__name__
+
+
+@pytest.mark.parametrize(
+    "key", ["exit_px", "fit", "s_m", "departure", "return", "legacy_rear_m"]
+)
+def test_provisional_is_not_an_observation(key: str) -> None:
+    p = example()
+    fit = p.evidence["fit"]
+    p.evidence.update(
+        clear=None,
+        fit={
+            "ns": p.stamp.header_ns,
+            "kind": "station",
+            "quality": "missing",
+            "track_survey": BIND.survey,
+        },
+    )
+    p.evidence[key] = fit if key == "fit" else 23
+    p = replace(p, state=State.PROVISIONAL, reason=1, observer=b"")
+    r = Intake(BIND)
+    assert r.receive(p.encode(), PEER, 102, 3).issue == "provisional leakage"
+    assert not r.current
+
+
+@pytest.mark.parametrize("key", list(Stamp.__annotations__))
+def test_delayed_disagreement(key: str) -> None:
+    a = Intake(BIND)
+    p = example()
+    r = a.receive(p.encode(), PEER, 102, 3)
+    assert a.reconcile(r, p.stamp)
+    assert a.receive(example(2).encode(), PEER, 103, 4).issue == "shadow"
+    assert not a.reconcile(r, replace(p.stamp, **{key: getattr(p.stamp, key) + 1}))
+    assert not a.current and not a.reconcile(r, p.stamp)

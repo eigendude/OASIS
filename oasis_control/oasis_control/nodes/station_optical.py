@@ -86,7 +86,8 @@ def provisional(p: Packet, b: Binding) -> None:
         "plane stamp",
     )
     check(
-        t.sensor_ns
+        all(type(d[k]) is int for k in ("complete_ns", "available_ns", "ready_ns"))
+        and t.sensor_ns
         <= d["complete_ns"]
         <= d["available_ns"]
         <= d["ready_ns"]
@@ -131,6 +132,25 @@ def evidence(p: Packet, b: Binding) -> float | None:
     t = p.stamp
     e = p.evidence
     fit = e["fit"]
+    if p.state == State.PROVISIONAL:
+        # The envelope carries only the rejection. Candidate coordinates,
+        # clearance and phase evidence stay in detail until reviewed.
+        check(
+            e.get("exit_px") is None
+            and not any(
+                e.get(k) is not None
+                for k in ("s_m", "rear_m", "legacy_rear_m", "departure", "return")
+            )
+            and fit
+            == {
+                "kind": "station",
+                "quality": "missing",
+                "ns": t.header_ns,
+                "track_survey": b.survey,
+            },
+            "provisional leakage",
+        )
+
     check(
         type(fit) is dict
         and fit["kind"] == "station"
@@ -330,6 +350,19 @@ class Intake:
             <= b.clock_error_ns,
             "clocks",
         )
+
+    def reconcile(self, result: Result, stamp: Stamp) -> bool:
+        """Compare with independent per-exposure evidence, including both clocks.
+
+        A match never restores, promotes or refreshes an observation. A delayed
+        contradiction invalidates subsequent observations on this channel too.
+        """
+        if self.fault or result.stamp is None:
+            return False
+        if result.stamp != stamp:
+            self.withdraw("independent stamp conflict")
+            return False
+        return True
 
     def read(self, wall: int, mono: int) -> Result | None:
         if self.current and self.current.stamp:
