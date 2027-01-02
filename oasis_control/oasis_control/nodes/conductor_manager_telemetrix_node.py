@@ -45,7 +45,6 @@ from oasis_drivers.network.hosts import MEGAPEGASUS
 from oasis_drivers.network.hosts import PRECISION
 from oasis_drivers.ros.event_callbacks import publisher_event_callbacks
 from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
-from oasis_msgs.msg import CameraScene as CameraSceneMsg
 from oasis_msgs.msg import ConductorState as ConductorStateMsg
 
 
@@ -107,7 +106,6 @@ PUBLISH_ESTOP: str = "estop"
 PUBLISH_KID_MODE: str = "kid_mode"
 
 # Subscribers
-SUBSCRIBE_CAMERA_SCENE = "camera_scene"
 SUBSCRIBE_CHECKERBOARD_STATUS = "checkerboard_status"
 
 # Parameters
@@ -230,15 +228,6 @@ class ConductorManagerNode(rclpy.node.Node):
                 event_callbacks=subscription_event_callbacks(),
             )
         )
-        self._camera_scene_sub: rclpy.subscription.Subscription[CameraSceneMsg] = (
-            self.create_subscription(
-                msg_type=CameraSceneMsg,
-                topic=SUBSCRIBE_CAMERA_SCENE,
-                callback=self._on_camera_scene,
-                qos_profile=rclpy.qos.QoSPresetProfiles.SENSOR_DATA.value,
-                event_callbacks=subscription_event_callbacks(),
-            )
-        )
 
         # Timer parameters
         self._publish_timer: Optional[rclpy.node.Timer] = None
@@ -275,6 +264,9 @@ class ConductorManagerNode(rclpy.node.Node):
 
         if not self._helipad_manager.initialize():
             return False
+
+        # Start guidance only after the MCU effect has been configured.
+        self._station_manager.analog_observer = self._helipad_manager.observe
 
         # Now that the station manager is initialized, start the publishing timer
         if self._station_root is None:
@@ -371,6 +363,9 @@ class ConductorManagerNode(rclpy.node.Node):
         # This qualified publication itself supplies electrical readiness.
         # Keep it out of the subscription backlog. Stop and input go first.
         self._publication.wait(time.monotonic_ns, self._publish_state)
+        # Polling may have taken ADC batches away from the normal callback.
+        # Complete stop, renewal and qualified publication before guidance.
+        self._station_manager.forward_scans()
         due = min(due, self._publication.due_ns)
         return max(0, due - time.monotonic_ns()) / 1_000_000_000
 
@@ -387,29 +382,13 @@ class ConductorManagerNode(rclpy.node.Node):
         else:
             self._station_manager.poll_measurements()
             self._station_manager.measurements([])
+            self._station_manager.forward_scans()
         if not self._station_input.magnitude:
             self._station_manager.refresh_idle(self._station_input.reverse)
 
     def _on_checkerboard_status(self, checkerboard_status_msg: BoolMsg) -> None:
         checkerboard_visible: bool = bool(checkerboard_status_msg.data)
         self._station_input.update_checkerboard_status(checkerboard_visible)
-
-    def _on_camera_scene(
-        self, camera_scene_msg: CameraSceneMsg, info: rclpy.subscription.MessageInfo
-    ) -> None:
-        """Ignore Kinect scenes while person-triggered cruise is disabled."""
-        # self._station_input.update_camera_scene(
-        #     camera_scene_msg, self._now_sec(), info["source_timestamp"]
-        # )
-
-    def _now_sec(self) -> float:
-        now = self.get_clock().now()
-        nanoseconds: Optional[int] = getattr(now, "nanoseconds", None)
-        if nanoseconds is not None:
-            return float(nanoseconds) * 1.0e-9
-
-        stamp = now.to_msg()
-        return float(stamp.sec) + float(stamp.nanosec) * 1.0e-9
 
     def _get_unit_scale_parameter(
         self,

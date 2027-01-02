@@ -194,9 +194,12 @@ def test_conductor_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     current += 100_000_000
     assert tick(node) == 0.05
     assert [x[0] for x in node.mock_calls] == [
+        "_station_manager.forward_scans",
         "_due_input",
+        "_station_manager.forward_scans",
         "_due_input",
         "_publish_state",
+        "_station_manager.forward_scans",
     ]
 
 

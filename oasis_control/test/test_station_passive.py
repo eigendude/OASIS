@@ -154,3 +154,55 @@ def test_publication_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
             service.published("/test", 2)
             assert service.state_time_ns == start
             assert not service.electrical_ready()
+
+
+def test_conductor_shares_one_adc_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    from oasis_control.lego_models.helipad_manager import HelipadMode
+    from oasis_control.lego_models.station_manager import SCAN_DEPTH
+
+    node: Any = ConductorManagerNode()
+    topics = [sub.topic for sub in node.subscriptions]
+    assert topics.count("analog_readings") == 1
+    assert topics.count("checkerboard_status") == 1
+    assert "camera_scene" not in topics
+    station = node._station_manager
+    reader = station._analog_readings_sub
+    assert reader.qos_profile.depth == SCAN_DEPTH
+    pad = node._helipad_manager
+    modes: list[HelipadMode] = []
+    monkeypatch.setattr(pad, "_set_mode_async", modes.append)
+    received: list[AnalogReadingsMsg] = []
+
+    def observe(msg: AnalogReadingsMsg) -> None:
+        received.append(msg)
+        pad.observe(msg)
+
+    station.analog_observer = observe
+
+    def sample(i: int) -> tuple[AnalogReadingsMsg, dict[str, int]]:
+        msg = AnalogReadingsMsg()
+        msg.header.stamp.sec = i
+        pin = AnalogReadingMsg()
+        pin.analog_pin = 2
+        pin.reference_voltage = 5.0
+        pin.analog_value = 0.0 if i <= 2 else 1.0
+        msg.readings.append(pin)
+        return msg, {"source_timestamp": i * 10**9}
+
+    first = sample(1)
+    reader.callback(*first)
+    assert received == [first[0]]
+    assert modes == [HelipadMode.GUIDANCE]
+    queued = [sample(i + 2) for i in range(2 * SCAN_DEPTH)]
+    reader.handle = MagicMock()
+    reader.handle.take_message.side_effect = queued
+    station.poll_rail()
+    station.poll_rail()
+    assert len(received) == 1
+    assert station.received[2][0] == queued[-1][1]["source_timestamp"]
+    station.forward_scans()
+    station.forward_scans()
+    assert received == [first[0], *(msg for msg, _ in queued)]
+    assert modes[1:4] == [HelipadMode.LANDED, HelipadMode.LANDED, HelipadMode.GUIDANCE]
+    assert pad._sensor_voltage == 5.0
+    assert not station.join and not station.traction_alarm

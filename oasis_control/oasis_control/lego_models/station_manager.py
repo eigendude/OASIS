@@ -194,6 +194,10 @@ class StationManager:
         """
         # Construction parameters
         self._node = node
+        self.analog_observer: Callable[[AnalogReadingsMsg], None] | None = None
+        # A periodic turn and one opportunistic turn can each drain a
+        # history. Keep references only, with no second DDS reader.
+        self._pending_scans: deque[AnalogReadingsMsg] = deque(maxlen=2 * SCAN_DEPTH)
         self.support: deque[Row] = deque(maxlen=128)
         self._branches: tuple[Branches, Branches] = (Branches(False), Branches(True))
         self._vss_pin: int = vss_pin
@@ -677,6 +681,14 @@ class StationManager:
         self, msg: AnalogReadingsMsg, info: rclpy.subscription.MessageInfo
     ) -> None:
         self._scan(msg, info, False)
+        self.forward_scans()
+
+    def forward_scans(self) -> None:
+        """Forward complete batches on the owner thread outside electrical intake."""
+        while self._pending_scans:
+            msg = self._pending_scans.popleft()
+            if self.analog_observer is not None:
+                self.analog_observer(msg)
 
     def _scan(
         self, msg: AnalogReadingsMsg, info: rclpy.subscription.MessageInfo, polled: bool
@@ -698,6 +710,8 @@ class StationManager:
                 0,
             )
         )
+        if self.analog_observer is not None:
+            self._pending_scans.append(msg)
 
     diagnostics: Diagnostics | None = None
     join: RailJoin | None = None

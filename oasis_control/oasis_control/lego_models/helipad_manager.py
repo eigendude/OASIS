@@ -18,13 +18,10 @@ from functools import partial
 
 import rclpy.client
 import rclpy.node
-import rclpy.qos
-import rclpy.subscription
 import rclpy.task
 from builtin_interfaces.msg import Time as TimeMsg
 
 from oasis_control.ros.configuration import apply_setting
-from oasis_drivers.ros.event_callbacks import subscription_event_callbacks
 from oasis_drivers.ros.ros_translator import RosTranslator
 from oasis_drivers.telemetrix.telemetrix_types import AnalogMode
 from oasis_drivers.telemetrix.telemetrix_types import DigitalMode
@@ -42,9 +39,6 @@ from oasis_msgs.srv import SetEffect as SetEffectSvc
 # ROS parameters
 ################################################################################
 
-
-# Subscribers
-SUBSCRIBE_ANALOG_READINGS = "analog_readings"
 
 # Service clients
 CLIENT_CONFIGURE_EFFECT = "configure_effect"
@@ -172,19 +166,6 @@ class HelipadManager:
         self._mode_request_future: rclpy.task.Future | None = None
         self._pending_mode: HelipadMode | None = None
 
-        qos_profile: rclpy.qos.QoSProfile = (
-            rclpy.qos.QoSPresetProfiles.SYSTEM_DEFAULT.value
-        )
-
-        self._analog_readings_sub: rclpy.subscription.Subscription[
-            AnalogReadingsMsg
-        ] = self._node.create_subscription(
-            msg_type=AnalogReadingsMsg,
-            topic=SUBSCRIBE_ANALOG_READINGS,
-            callback=self._on_analog_readings,
-            qos_profile=qos_profile,
-            event_callbacks=subscription_event_callbacks(),
-        )
         self._configure_effect_client: rclpy.client.Client[
             ConfigureEffectSvc.Request, ConfigureEffectSvc.Response
         ] = self._node.create_client(
@@ -325,7 +306,7 @@ class HelipadManager:
         if will_dispatch and next_mode is not None:
             self._dispatch_mode_request(next_mode)
 
-    def _on_analog_readings(self, analog_readings_msg: AnalogReadingsMsg) -> None:
+    def observe(self, analog_readings_msg: AnalogReadingsMsg) -> None:
         timestamp_sec: float = self._time_msg_to_sec(analog_readings_msg.header.stamp)
 
         for analog_reading_msg in analog_readings_msg.readings:
