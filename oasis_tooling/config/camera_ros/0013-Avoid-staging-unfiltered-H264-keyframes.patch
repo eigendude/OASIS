@@ -1,0 +1,65 @@
+diff --git a/src/video/V4L2Encoder.cpp b/src/video/V4L2Encoder.cpp
+--- a/src/video/V4L2Encoder.cpp
++++ b/src/video/V4L2Encoder.cpp
+@@ -1,3 +1,3 @@
+-// Copyright (C) 2026 Garrett Brown
++// Copyright (C) 2026-2027 Garrett Brown
+ // SPDX-License-Identifier: MIT
+
+@@ -285,17 +285,26 @@
+ V4L2Encoder::encodeH264(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &video)
+ {
+-  const bool keyframe = encode(frame, video) & V4L2_BUF_FLAG_KEYFRAME;
+-  if (keyframe) {
++  return encode(frame, video) & V4L2_BUF_FLAG_KEYFRAME;
++}
++
++void
++V4L2Encoder::copyPayload(const uint8_t *first, size_t size, uint32_t flags, std::vector<uint8_t> &data)
++{
++  // Copy directly into padded FFmpeg storage while the dequeued capture
++  // buffer is still ours. Only the filtered bytes enter the ROS packet.
++  if (h264_metadata && (flags & V4L2_BUF_FLAG_KEYFRAME)) {
+     const auto free_packet = [](AVPacket *packet) { av_packet_free(&packet); };
+     std::unique_ptr<AVPacket, decltype(free_packet)> packet(av_packet_alloc(), free_packet);
+     if (!packet)
+       throw std::bad_alloc();
+-    check_av(av_new_packet(packet.get(), video.size()), "allocate H.264 packet");
+-    std::memcpy(packet->data, video.data(), video.size());
++    check_av(av_new_packet(packet.get(), size), "allocate H.264 packet");
++    std::memcpy(packet->data, first, size);
+     check_av(av_bsf_send_packet(h264_metadata.get(), packet.get()), "submit H.264 metadata packet");
+     check_av(av_bsf_receive_packet(h264_metadata.get(), packet.get()), "read H.264 metadata packet");
+-    video.assign(packet->data, packet->data + packet->size);
+-  }
+-  return keyframe;
++    data.assign(packet->data, packet->data + packet->size);
++  }
++  else {
++    data.assign(first, first + size);
++  }
+ }
+
+@@ -346,5 +355,5 @@
+   const auto *first = capture_data + destination.plane.data_offset;
+   const auto *last = capture_data + destination.plane.bytesused;
+-  data.assign(first, last);
++  copyPayload(first, last - first, destination.buffer.flags, data);
+   return destination.buffer.flags;
+ }
+diff --git a/src/video/V4L2Encoder.hpp b/src/video/V4L2Encoder.hpp
+--- a/src/video/V4L2Encoder.hpp
++++ b/src/video/V4L2Encoder.hpp
+@@ -1,3 +1,3 @@
+-// Copyright (C) 2026 Garrett Brown
++// Copyright (C) 2026-2027 Garrett Brown
+ // SPDX-License-Identifier: MIT
+
+@@ -43,4 +43,7 @@
+   encode(const libcamera::FrameBuffer &frame, std::vector<uint8_t> &data);
+
++  void
++  copyPayload(const uint8_t *first, size_t size, uint32_t flags, std::vector<uint8_t> &data);
++
+   static void
+   freeMetadata(AVBSFContext *metadata);
