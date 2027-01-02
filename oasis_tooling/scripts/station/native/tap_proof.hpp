@@ -5,21 +5,34 @@
 
 namespace station
 {
+struct ReaderStart
+{
+  int64_t pid = 0, ready_ns = 0;
+};
+
 // Sidecar only. The frame ring and the optical reader retain the v1 ABI.
 // A reader must bracket its snapshot with the same positive ordinal.
 // Never wait for the supervisor, another writer, or a reader.
 struct alignas(64) CopyAttempt
 {
   std::atomic<int64_t> ordinal{0};
-  int64_t faults, sync_errno, dropped, recorded_ns, reserved[3];
+  int64_t faults, sync_errno, dropped, recorded_ns;
+  ReaderStart start;
+  int64_t reader;
   Exposure input;
 
-  bool publish(const Exposure& e, const CopyResult& result, int64_t previous)
+  bool publish(const Exposure& e,
+               const CopyResult& result,
+               int64_t previous,
+               ReaderStart initial,
+               int64_t current)
   {
     if (previous < 0 || previous >= result.ordinal ||
         !ordinal.compare_exchange_strong(previous, -result.ordinal))
       return false;
     input = e; // original metadata, including missing fields
+    start = initial;
+    reader = current;
     faults = result.faults;
     sync_errno = result.sync_errno;
     dropped = result.dropped;
@@ -32,7 +45,7 @@ static_assert(sizeof(CopyAttempt) == 320 && std::atomic<int64_t>::is_always_lock
 
 struct CopyProof
 {
-  static constexpr int64_t magic = 0x315246505349414f;
+  static constexpr int64_t magic = 0x325246505349414f;
   // Cover more than the entire 30 s startup window at the Station rate.
   static constexpr int64_t capacity = 1024;
   std::atomic<int64_t> version{0};
@@ -52,7 +65,10 @@ struct CopyProof
     version.store(magic);
   }
 
-  void record(const Exposure& e, const CopyResult& result)
+  void record(const Exposure& e,
+              const CopyResult& result,
+              ReaderStart initial = {},
+              int64_t reader = 0)
   {
     if (generation != result.generation || result.ordinal <= 0 || result.sequence != e.sequence)
     {
@@ -60,9 +76,9 @@ struct CopyProof
       return;
     }
     if (!result.copied())
-      firstFailure.publish(e, result, 0);
+      firstFailure.publish(e, result, 0, initial, reader);
     auto& entry = attempts[(result.ordinal - 1) % capacity];
-    if (!entry.publish(e, result, entry.ordinal.load()))
+    if (!entry.publish(e, result, entry.ordinal.load(), initial, reader))
       ++conflicts;
   }
 };

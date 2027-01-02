@@ -1,9 +1,10 @@
 // Copyright (C) 2026-2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "tap_proof.hpp"
+#include "tap_start.hpp"
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
@@ -26,6 +27,7 @@ class Tap
   Ring* ring = nullptr;
   CopyProof* proof = nullptr;
   std::string name, proofName;
+  ReaderStart initial;
 
   template<typename T>
   static T* create(const std::string& path, struct stat& info)
@@ -75,14 +77,16 @@ public:
     name = std::string(dir) + "/frames-" + std::to_string(generation);
     proofName = std::string(dir) + "/proof-" + std::to_string(generation);
     struct stat frames{}, sidecar{};
-    ring = create<Ring>(name, frames);
+    // stream.py discovers frames-* immediately. Publish only an initialized ring.
+    auto staging = std::string(dir) + "/pending-" + std::to_string(generation);
+    ring = create<Ring>(staging, frames);
     try
     {
       proof = create<CopyProof>(proofName, sidecar);
     }
     catch (...)
     {
-      unlink(name.c_str());
+      unlink(staging.c_str());
       munmap(ring, sizeof(Ring));
       ring = nullptr;
       throw;
@@ -91,6 +95,27 @@ public:
     proof->identify(generation, getpid(), frames.st_dev, frames.st_ino);
     ring->generation = generation;
     ring->version.store(Ring::magic);
+    if (renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, name.c_str(), RENAME_NOREPLACE) != 0)
+    {
+      name.swap(staging);
+      closeRing();
+      throw std::runtime_error("Cannot publish Station frame ring");
+    }
+    initial = {};
+    const char* view = std::getenv("OASIS_CAMERA_VIEW");
+    if (view && std::string_view(view) == "camera26r")
+    {
+      const char* path = "/run/oasis-camera26r.once";
+      auto window = ReaderWindow::load(path, 0, generation);
+      if (window.deadline)
+      {
+        auto ready = rendezvous(*ring, window);
+        auto current = ReaderWindow::load(path, 0, generation);
+        if (current.retired == window.retired && current.deadline == window.deadline &&
+            current.nonce == window.nonce && ns() < window.deadline)
+          initial = ready;
+      }
+    }
   }
   void closeRing()
   {
@@ -110,10 +135,11 @@ public:
   const CopyDiagnostics& copyDiagnostics() const { return diagnostics; }
   CopyResult copy(Exposure e, int fd, const void* data)
   {
+    auto reader = ring->reader.load();
     const auto result =
         diagnostics.copy(*ring, e, data, [fd](bool begin)
                          { return sync(fd, begin ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END); });
-    proof->record(e, result);
+    proof->record(e, result, initial, reader);
     if (result.copied())
       notify();
     return result;

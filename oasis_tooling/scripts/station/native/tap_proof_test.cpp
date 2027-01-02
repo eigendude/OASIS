@@ -1,10 +1,14 @@
 // Copyright (C) 2027 Garrett Brown
 // SPDX-License-Identifier: Apache-2.0
 #include "tap_proof.hpp"
+#ifdef __linux__
+#include "tap_start.hpp"
+#endif
 
 #include <cerrno>
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -16,8 +20,42 @@ static void require(bool ok)
     std::abort();
 }
 
+#ifdef __linux__
+static void startup()
+{
+  const std::string boot = "41441cee-7af3-49c5-aca5-c0d44a8a5fd9";
+  auto prefix = "B ZERO " + boot + " " + std::string(32, 'a') + " ";
+  auto parse = [&](const std::string& fields)
+  { return ReaderWindow::parse(prefix + fields, boot, 11); };
+  require(parse("10 12\n").deadline == 12);
+  for (auto bad : {"11 12\n", "10 11\n", "10 12", "10 30000000011\n", "010 12\n", "10 12x\n"})
+    require(!parse(bad).deadline);
+  require(!ReaderWindow::parse(prefix + "10 12\n", std::string(36, 'z'), 11).deadline);
+  auto ring = std::make_unique<Ring>();
+  auto& window = *ring;
+  ReaderWindow marker;
+  window.reader = getpid();
+  marker.deadline = ns() + 10000000;
+  require(!rendezvous(window, marker).pid);
+  marker.deadline = ns() + 500000000;
+  auto reader = std::thread(
+      [&]
+      {
+        timespec limit{0, 700000000};
+        require(syscall(SYS_futex, &window.wake, FUTEX_WAIT, 0, &limit, nullptr, 0) == 0);
+      });
+  auto seen = rendezvous(window, marker);
+  reader.join();
+  require(seen.pid == getpid() && seen.ready_ns > 0 && seen.ready_ns <= ns());
+  require(!window.ordinal && !window.wake && !window.failed && !window.dropped);
+}
+#endif
+
 int main()
 {
+#ifdef __linux__
+  startup();
+#endif
   auto proof = std::make_unique<CopyProof>();
   auto ring = std::make_unique<Ring>();
   CopyDiagnostics classifier;
