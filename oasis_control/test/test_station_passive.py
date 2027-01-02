@@ -98,16 +98,16 @@ def test_electrical_source_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
         sub.get_publisher_count.return_value = 1
     clock: MagicMock = MagicMock()
     monkeypatch.setattr("oasis_control.nodes.station_service.time", clock)
-    service.state_time = 0.0
-    clock.monotonic.return_value = 12.0
+    service.state_time_ns = 0
+    clock.monotonic_ns.return_value = 12_000_000_000
     assert service.electrical_issue() == "No qualified conductor state publication"
-    service.state_time = 1.0
-    for now in [0.999, 1.215001]:
-        clock.monotonic.return_value = now
+    service.state_time_ns = 1_000_000_000
+    for now in [999_000_000, 1_215_000_000, 1_215_001_000]:
+        clock.monotonic_ns.return_value = now
         assert not service.electrical_ready()
         assert "conductor state age" in str(service.electrical_issue())
     assert all(not sub.get_publisher_count.called for sub in subs)
-    clock.monotonic.return_value = 1.214999
+    clock.monotonic_ns.return_value = 1_214_999_000
     assert service.electrical_ready()
     for i, sub in enumerate(subs):
         for count in [0, 2]:
@@ -119,3 +119,38 @@ def test_electrical_source_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
             sub.get_publisher_count.assert_called_once_with()
             sub.get_publisher_count.side_effect = None
     assert service.electrical_ready()
+
+
+def test_publication_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Discovery consumes freshness. No publication or a second owner cannot renew it."""
+    clock = MagicMock()
+    monkeypatch.setattr("oasis_control.nodes.station_service.time", clock)
+    service = StationService.__new__(StationService)
+    service.manager = MagicMock()
+    service.manager.direct_issue.return_value = None
+    service.state_gid = "test"
+    service.state_time_ns = 0
+    clock.monotonic_ns.return_value = 12
+    assert not service.electrical_ready()
+    for start in (94_642_000_000_000, 2_592_000_345_678_901, 2**54 + 3):
+        clock.monotonic_ns.return_value = start
+
+        def discover(topic: str) -> int:
+            clock.monotonic_ns.return_value = start + 215_000_000
+            return 1
+
+        service.manager._node.count_publishers.side_effect = discover
+        service.published("/test", 1)
+        audit: dict[str, Any] = {}
+        assert service.electrical_issue(audit) is not None
+        assert audit["age_s"] == audit["limit_s"] == 0.215
+        assert audit["qualified_mono"] == service.publication["returned_mono"]
+        for delta in (-1, 0, 214_999_999, 215_000_000, 215_000_001):
+            clock.monotonic_ns.return_value = start + delta
+            assert service.electrical_ready() == (0 <= delta < 215_000_000)
+        for count in (0, 2):
+            service.manager._node.count_publishers.side_effect = None
+            service.manager._node.count_publishers.return_value = count
+            service.published("/test", 2)
+            assert service.state_time_ns == start
+            assert not service.electrical_ready()

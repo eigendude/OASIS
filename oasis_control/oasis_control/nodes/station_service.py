@@ -110,7 +110,8 @@ def survey_request(q: Row) -> bool:
     )
 
 
-PUBLICATION_LIMIT: float = 0.215
+PUBLICATION_LIMIT_NS: int = 215_000_000
+PUBLICATION_LIMIT: float = PUBLICATION_LIMIT_NS / 1_000_000_000
 
 
 class StationService:
@@ -161,7 +162,7 @@ class StationService:
         self.observer: BaseProcess = self.start_camera()
         self.restart: float = time.monotonic() + 10
         self.receipts: list[Row] = []
-        self.state_time: float = 0
+        self.state_time_ns: int = 0
         self.publication: Row = {}
         self.info_timing: Row = {}
         self.state_gid: str = ""
@@ -217,12 +218,12 @@ class StationService:
     def published(self, topic: str, source: int) -> None:
         # A graph query can block during discovery. Timestamp the actual
         # publish return before it, never grant the query time as fresh life.
-        returned: float = time.monotonic()
+        returned_ns: int = time.monotonic_ns()
         wall: int = time.time_ns()
         node = self.manager._node
         count: int = node.count_publishers(topic)
         if count == 1:
-            self.state_time = returned
+            self.state_time_ns = returned_ns
             # This local publisher lives for the node lifetime. Only resolve
             # its diagnostic label once, outside any drive.
             if not self.state_gid and not self.experiment.trace:
@@ -233,7 +234,7 @@ class StationService:
             "topic": topic,
             "source": source,
             "publish_return": wall,
-            "returned_mono": returned,
+            "returned_mono": returned_ns / 1_000_000_000,
             "checked_mono": time.monotonic(),
             "count": count,
             "gid": self.state_gid,
@@ -248,20 +249,22 @@ class StationService:
         issue: str | None = None
         if counts is not None:
             issue = self.manager.direct_issue(counts)
-        now: float = time.monotonic()
-        age: float = now - self.state_time
+        # Compare on the source clock. Subtracting binary64 uptime values
+        # can admit a publication exactly at the excluded 215 ms boundary.
+        now_ns: int = time.monotonic_ns()
+        age_ns: int = now_ns - self.state_time_ns
         if audit is not None:
             audit.update(
                 counts=counts,
-                checked_mono=now,
-                qualified_mono=self.state_time,
-                age_s=age if self.state_time else None,
+                checked_mono=now_ns / 1_000_000_000,
+                qualified_mono=self.state_time_ns / 1_000_000_000,
+                age_s=age_ns / 1_000_000_000 if self.state_time_ns else None,
                 limit_s=PUBLICATION_LIMIT,
             )
-        if not 0 <= age < PUBLICATION_LIMIT:
-            if not self.state_time:
+        if not self.state_time_ns or not 0 <= age_ns < PUBLICATION_LIMIT_NS:
+            if not self.state_time_ns:
                 return "No qualified conductor state publication"
-            return f"Qualified conductor state age {age * 1000:.3f} ms outside [0, 215)"
+            return f"Qualified conductor state age {age_ns / 1_000_000:.3f} ms outside [0, 215)"
         return issue if counts is not None else self.manager.direct_issue()
 
     def views(self, *, late: bool = False) -> list[Row]:
